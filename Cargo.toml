@@ -15,6 +15,14 @@ crate-type = ["cdylib", "lib"]
 [features]
 # Panics (in debug builds) if the audio thread allocates. Off by default because it slows debug builds.
 assert_process_allocs = ["nih_plug/assert_process_allocs"]
+# Builds a standalone app (`cargo run --release --features standalone --bin pvsynth_standalone`)
+# for trying the plugin without a DAW.
+standalone = ["nih_plug/standalone"]
+
+[[bin]]
+name = "pvsynth_standalone"
+path = "src/main.rs"
+required-features = ["standalone"]
 
 [dependencies]
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de42101" }

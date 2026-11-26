@@ -12,6 +12,7 @@
 //!   I/O happen in `process()` (enable the `assert_process_allocs` feature to verify).
 
 pub mod analysis;
+pub mod editor;
 pub mod engine;
 pub mod loader;
 pub mod stft;
@@ -20,14 +21,10 @@ use analysis::Analysis;
 use atomic_float::AtomicF32;
 use engine::{Engine, EnvParams, HopParams, MAX_VOICES};
 use nih_plug::prelude::*;
-use nih_plug_egui::{
-    create_egui_editor,
-    egui::{self, Color32, Pos2, Sense, Stroke, Vec2},
-    widgets, EguiState,
-};
+use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 const OVERVIEW_BUCKETS: usize = 1200;
@@ -123,7 +120,7 @@ fn ms_param(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
 impl Default for PvParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(740, 640),
+            editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
 
             position: FloatParam::new("Position", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
@@ -192,6 +189,7 @@ pub struct SampleInfo {
     pub status: String,
     pub error: bool,
     pub overview: Vec<(f32, f32)>,
+    pub duration_secs: f32,
     /// (normalised position, strength) of each detected onset.
     pub onsets: Vec<(f32, f32)>,
 }
@@ -203,11 +201,43 @@ pub struct Shared {
     pub voice_playheads: [AtomicF32; MAX_VOICES],
     pub host_sample_rate: AtomicF32,
     pub loading: AtomicBool,
+    /// Notes held right now (bit n = MIDI note n, split over two words), from any source.
+    pub held_notes: [AtomicU64; 2],
+    pub active_voices: AtomicUsize,
+    /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
+    gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
     /// (path, fft size, sample rate) of what's loaded, to skip redundant reloads.
     loaded_key: Mutex<Option<(String, usize, u32)>>,
     to_audio: Mutex<rtrb::Producer<Box<Analysis>>>,
     garbage: Mutex<rtrb::Consumer<Box<Analysis>>>,
+}
+
+/// A note event from the editor. `note == ALL_NOTES_OFF` releases every editor-played note.
+#[derive(Clone, Copy, Debug)]
+pub struct GuiNote {
+    pub note: u8,
+    pub velocity: f32,
+    pub on: bool,
+}
+pub const ALL_NOTES_OFF: u8 = 255;
+/// MIDI channel used for editor-played notes, outside 0..=15 so they never collide with
+/// (or get released by) notes coming from the host.
+const GUI_CHANNEL: u8 = 16;
+
+impl Shared {
+    /// Send a note from the GUI thread. Silently dropped if the queue is full.
+    pub fn send_note(&self, note: GuiNote) {
+        if let Ok(mut q) = self.gui_notes.lock() {
+            let _ = q.push(note);
+        }
+    }
+
+    pub fn is_note_held(&self, note: u8) -> bool {
+        note < 128
+            && self.held_notes[(note / 64) as usize].load(Ordering::Relaxed) & (1u64 << (note % 64))
+                != 0
+    }
 }
 
 pub enum Task {
@@ -221,6 +251,7 @@ pub struct PvSynth {
     engine: Engine,
     from_loader: rtrb::Consumer<Box<Analysis>>,
     to_garbage: rtrb::Producer<Box<Analysis>>,
+    from_gui: rtrb::Consumer<GuiNote>,
     last_position: f32,
     sample_rate: f32,
     /// Last pitch-bend wheel value in -1..1 (re-scaled whenever the bend range changes).
@@ -231,13 +262,23 @@ impl Default for PvSynth {
     fn default() -> Self {
         let (to_audio, from_loader) = rtrb::RingBuffer::new(4);
         let (to_garbage, garbage) = rtrb::RingBuffer::new(16);
+        let (gui_notes, from_gui) = rtrb::RingBuffer::new(256);
+        let params = PvParams::default();
+        // Standalone builds only: preload a sample given on the environment (handy for testing).
+        #[cfg(feature = "standalone")]
+        if let Ok(path) = std::env::var("PVSYNTH_SAMPLE") {
+            params.sample.write().unwrap().path = Some(path);
+        }
         Self {
-            params: Arc::new(PvParams::default()),
+            params: Arc::new(params),
             shared: Arc::new(Shared {
                 playhead: AtomicF32::new(0.0),
                 voice_playheads: std::array::from_fn(|_| AtomicF32::new(-1.0)),
                 host_sample_rate: AtomicF32::new(48_000.0),
                 loading: AtomicBool::new(false),
+                held_notes: [AtomicU64::new(0), AtomicU64::new(0)],
+                active_voices: AtomicUsize::new(0),
+                gui_notes: Mutex::new(gui_notes),
                 info: Mutex::new(SampleInfo {
                     status: "No sample loaded".into(),
                     ..Default::default()
@@ -249,6 +290,7 @@ impl Default for PvSynth {
             engine: Engine::new(),
             from_loader,
             to_garbage,
+            from_gui,
             last_position: f32::NAN,
             sample_rate: 48_000.0,
             bend: 0.0,
@@ -336,6 +378,7 @@ fn run_load(shared: &Shared, params: &PvParams) {
                 info.status = status;
                 info.error = false;
                 info.overview = overview;
+                info.duration_secs = len as f32 / host_sr;
                 info.onsets = onsets;
                 *shared.loaded_key.lock().unwrap() = Some(key);
             } else {
@@ -391,16 +434,7 @@ impl Plugin for PvSynth {
     }
 
     fn editor(&mut self, async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        let params = self.params.clone();
-        let shared = self.shared.clone();
-        create_egui_editor(
-            self.params.editor_state.clone(),
-            (),
-            |_, _| {},
-            move |ctx, setter, _| {
-                draw_editor(ctx, setter, &params, &shared, &async_executor);
-            },
-        )
+        editor::create(self.params.clone(), self.shared.clone(), async_executor)
     }
 
     fn initialize(
@@ -474,6 +508,27 @@ impl Plugin for PvSynth {
         let root = self.params.root_note.value() as f32;
         let retrigger = self.params.retrigger.value();
 
+        // Notes from the editor (computer keyboard / on-screen piano), applied at block start.
+        while let Ok(n) = self.from_gui.pop() {
+            if n.note == ALL_NOTES_OFF {
+                self.engine.release_channel(GUI_CHANNEL);
+            } else if n.on {
+                if notes_mode {
+                    let ratio = 2f32.powf((n.note as f32 - root) / 12.0);
+                    let start = retrigger.then(|| self.params.position.value());
+                    self.engine
+                        .note_on(n.note, GUI_CHANNEL, None, n.velocity, ratio, start, &hop);
+                }
+            } else {
+                self.engine.note_off(n.note, GUI_CHANNEL, None);
+            }
+        }
+
+        // Editor closed while keys were held: its key-ups will never arrive.
+        if !self.params.editor_state.is_open() {
+            self.engine.release_channel(GUI_CHANNEL);
+        }
+
         if !self.engine.has_sample() {
             while context.next_event().is_some() {}
             for ch in buffer.as_slice() {
@@ -529,6 +584,12 @@ impl Plugin for PvSynth {
         self.shared
             .playhead
             .store(self.engine.position(), Ordering::Relaxed);
+        let held = self.engine.held_notes();
+        self.shared.held_notes[0].store(held as u64, Ordering::Relaxed);
+        self.shared.held_notes[1].store((held >> 64) as u64, Ordering::Relaxed);
+        self.shared
+            .active_voices
+            .store(self.engine.active_voices(), Ordering::Relaxed);
         let mut positions = [-1.0f32; MAX_VOICES];
         self.engine.voice_positions(&mut positions);
         for (slot, p) in self.shared.voice_playheads.iter().zip(positions) {
@@ -536,290 +597,6 @@ impl Plugin for PvSynth {
         }
         ProcessStatus::KeepAlive
     }
-}
-
-fn draw_editor(
-    ctx: &egui::Context,
-    setter: &ParamSetter,
-    params: &PvParams,
-    shared: &Shared,
-    executor: &AsyncExecutor<PvSynth>,
-) {
-    // Drain buffers the audio thread has finished with (cheap when empty).
-    if let Ok(mut g) = shared.garbage.try_lock() {
-        while g.pop().is_ok() {}
-    }
-
-    // Drag-and-drop: files dropped anywhere on the window.
-    let (hovered, dropped) = ctx.input(|i| {
-        (
-            i.raw.hovered_files.iter().find_map(|f| f.path.clone()),
-            i.raw.dropped_files.iter().find_map(|f| f.path.clone()),
-        )
-    });
-    if let Some(path) = dropped {
-        if is_audio_file(&path) {
-            params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-            executor.execute_background(Task::Load);
-        } else {
-            let mut info = shared.info.lock().unwrap();
-            info.status = format!(
-                "Can't load {}: expected {}",
-                path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into()),
-                AUDIO_EXTENSIONS.join(" / ")
-            );
-            info.error = true;
-        }
-    }
-
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.heading("PV Synth");
-            ui.add_space(12.0);
-            let loading = shared.loading.load(Ordering::Acquire);
-            if ui
-                .add_enabled(!loading, egui::Button::new("Load sample…"))
-                .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Audio", &AUDIO_EXTENSIONS)
-                    .pick_file()
-                {
-                    params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-                    executor.execute_background(Task::Load);
-                }
-            }
-            ui.add_space(12.0);
-            ui.label("FFT");
-            let current = params.sample.read().unwrap().fft_size;
-            for &n in &stft::FFT_SIZES {
-                if ui
-                    .add_enabled(!loading, egui::SelectableLabel::new(current == n, n.to_string()))
-                    .clicked()
-                    && current != n
-                {
-                    params.sample.write().unwrap().fft_size = n;
-                    executor.execute_background(Task::Load);
-                }
-            }
-            if loading {
-                ui.spinner();
-            }
-        });
-
-        let info = shared.info.lock().unwrap();
-        ui.colored_label(
-            if info.error { Color32::LIGHT_RED } else { Color32::GRAY },
-            &info.status,
-        );
-        ui.add_space(4.0);
-
-        // Waveform + onsets + playhead. Click or drag to scrub.
-        let size = Vec2::new(ui.available_width(), 150.0);
-        let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
-        let rect = response.rect;
-        painter.rect_filled(rect, 4.0, Color32::from_gray(24));
-        let mid = rect.center().y;
-        let half = rect.height() * 0.45;
-        if !info.overview.is_empty() {
-            let n = info.overview.len() as f32;
-            for (i, &(mn, mx)) in info.overview.iter().enumerate() {
-                let x = rect.left() + rect.width() * (i as f32 + 0.5) / n;
-                painter.line_segment(
-                    [
-                        Pos2::new(x, mid - mx.clamp(-1.0, 1.0) * half),
-                        Pos2::new(x, mid - mn.clamp(-1.0, 1.0) * half + 0.5),
-                    ],
-                    Stroke::new(1.0, Color32::from_rgb(90, 140, 200)),
-                );
-            }
-            let threshold = 1.0 - params.transient_preserve.value();
-            let active = params.transient_preserve.value() > 0.0;
-            for &(pos, strength) in &info.onsets {
-                let x = rect.left() + rect.width() * pos;
-                let color = if active && strength >= threshold {
-                    Color32::from_rgba_unmultiplied(255, 190, 60, 200)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 30)
-                };
-                painter.line_segment(
-                    [Pos2::new(x, rect.top()), Pos2::new(x, rect.top() + 10.0)],
-                    Stroke::new(1.0, color),
-                );
-            }
-            // Master playhead (drone / non-retriggered notes) plus one line per retriggered voice.
-            let x = rect.left() + rect.width() * shared.playhead.load(Ordering::Relaxed);
-            painter.line_segment(
-                [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-                Stroke::new(2.0, Color32::WHITE),
-            );
-            for vp in &shared.voice_playheads {
-                let pos = vp.load(Ordering::Relaxed);
-                if pos >= 0.0 {
-                    let x = rect.left() + rect.width() * pos;
-                    painter.line_segment(
-                        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-                        Stroke::new(1.5, Color32::from_rgb(120, 230, 160)),
-                    );
-                }
-            }
-        } else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Drop a WAV / FLAC / AIFF / MP3 / OGG file here, or click Load sample…",
-                egui::FontId::proportional(14.0),
-                Color32::GRAY,
-            );
-        }
-        drop(info);
-
-        let to_norm = |p: Pos2| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        if response.drag_started() {
-            setter.begin_set_parameter(&params.position);
-        }
-        if response.dragged() {
-            if let Some(p) = response.interact_pointer_pos() {
-                setter.set_parameter(&params.position, to_norm(p));
-            }
-        }
-        if response.drag_stopped() {
-            setter.end_set_parameter(&params.position);
-        }
-        if response.clicked() {
-            if let Some(p) = response.interact_pointer_pos() {
-                setter.begin_set_parameter(&params.position);
-                setter.set_parameter(&params.position, to_norm(p));
-                setter.end_set_parameter(&params.position);
-            }
-        }
-
-        ui.add_space(10.0);
-        egui::Grid::new("params")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Position");
-                ui.add(widgets::ParamSlider::for_param(&params.position, setter).with_width(420.0));
-                ui.end_row();
-                ui.label("Speed");
-                ui.horizontal(|ui| {
-                    ui.add(widgets::ParamSlider::for_param(&params.speed, setter).with_width(330.0));
-                    let frozen = params.freeze.value();
-                    if ui
-                        .add(egui::SelectableLabel::new(frozen, "  ❄ Freeze  "))
-                        .clicked()
-                    {
-                        setter.begin_set_parameter(&params.freeze);
-                        setter.set_parameter(&params.freeze, !frozen);
-                        setter.end_set_parameter(&params.freeze);
-                    }
-                });
-                ui.end_row();
-                ui.label("Transient Preserve");
-                ui.add(
-                    widgets::ParamSlider::for_param(&params.transient_preserve, setter)
-                        .with_width(420.0),
-                );
-                ui.end_row();
-                ui.label("Noise Threshold");
-                ui.add(
-                    widgets::ParamSlider::for_param(&params.noise_threshold, setter)
-                        .with_width(420.0),
-                );
-                ui.end_row();
-                ui.label("Incoherence");
-                ui.add(
-                    widgets::ParamSlider::for_param(&params.incoherence, setter).with_width(420.0),
-                );
-                ui.end_row();
-                ui.label("Gain");
-                ui.add(widgets::ParamSlider::for_param(&params.gain, setter).with_width(420.0));
-                ui.end_row();
-            });
-
-        ui.add_space(8.0);
-        ui.separator();
-        egui::Grid::new("midi")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Mode");
-                ui.horizontal(|ui| {
-                    let mode = params.mode.value();
-                    for (m, label) in [(PlayMode::Notes, "MIDI Notes"), (PlayMode::Drone, "Drone")] {
-                        if ui.add(egui::SelectableLabel::new(mode == m, label)).clicked() && mode != m {
-                            setter.begin_set_parameter(&params.mode);
-                            setter.set_parameter(&params.mode, m);
-                            setter.end_set_parameter(&params.mode);
-                        }
-                    }
-                    ui.add_space(16.0);
-                    let retrig = params.retrigger.value();
-                    if ui
-                        .add(egui::SelectableLabel::new(retrig, "Retrigger at Position"))
-                        .on_hover_text(
-                            "On: each note starts its own playhead at Position.\n\
-                             Off: notes join the free-running playhead.",
-                        )
-                        .clicked()
-                    {
-                        setter.begin_set_parameter(&params.retrigger);
-                        setter.set_parameter(&params.retrigger, !retrig);
-                        setter.end_set_parameter(&params.retrigger);
-                    }
-                });
-                ui.end_row();
-                ui.label("Root Note");
-                ui.horizontal(|ui| {
-                    ui.add(widgets::ParamSlider::for_param(&params.root_note, setter).with_width(200.0));
-                    ui.label("Bend");
-                    ui.add(widgets::ParamSlider::for_param(&params.bend_range, setter).with_width(150.0));
-                });
-                ui.end_row();
-                ui.label("Attack");
-                ui.horizontal(|ui| {
-                    ui.add(widgets::ParamSlider::for_param(&params.attack, setter).with_width(200.0));
-                    ui.label("Release");
-                    ui.add(widgets::ParamSlider::for_param(&params.release, setter).with_width(150.0));
-                });
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        ui.small(
-            "Speed 0 = scrub manually · Freeze keeps phases spinning at each bin's true frequency · \
-             orange ticks = onsets that will re-align phase · green lines = note playheads",
-        );
-    });
-
-    // Drop-target overlay while a file is dragged over the window.
-    if let Some(path) = hovered {
-        let screen = ctx.screen_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("drop-overlay"),
-        ));
-        let ok = is_audio_file(&path);
-        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(190));
-        painter.rect_stroke(
-            screen.shrink(8.0),
-            8.0,
-            Stroke::new(2.0, if ok { Color32::from_rgb(120, 230, 160) } else { Color32::LIGHT_RED }),
-            egui::StrokeKind::Inside,
-        );
-        let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        painter.text(
-            screen.center(),
-            egui::Align2::CENTER_CENTER,
-            if ok { format!("Drop to load {name}") } else { format!("{name} isn't a supported audio file") },
-            egui::FontId::proportional(20.0),
-            Color32::WHITE,
-        );
-    }
-
-    // Keep the playhead animating.
-    ctx.request_repaint();
 }
 
 impl ClapPlugin for PvSynth {

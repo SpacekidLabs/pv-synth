@@ -407,7 +407,7 @@ where
         }
     }
 
-    fn on_event(&mut self, _window: &mut Window, event: Event) -> EventStatus {
+    fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus {
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {
@@ -422,6 +422,11 @@ where
                 }
                 baseview::MouseEvent::ButtonPressed { button, modifiers } => {
                     self.update_modifiers(modifiers);
+                    // PVSYNTH patch: clicking anywhere in the editor takes keyboard focus, so
+                    // keys go to the plugin while its controls are being used.
+                    if !window.has_focus() {
+                        window.focus();
+                    }
 
                     if let Some(pos) = self.pointer_pos_in_points {
                         if let Some(button) = crate::translate::translate_mouse_button(*button) {
@@ -546,10 +551,29 @@ where
                     _ => (),
                 }
 
-                if let Some(key) = crate::translate::translate_virtual_key(&event.key) {
+                // PVSYNTH patch: hand keys the editor doesn't use back to the host (see
+                // `translate::is_typing_key`), unless a text field is being edited.
+                let command_held = self.egui_input.modifiers.command
+                    || self.egui_input.modifiers.ctrl
+                    || self.egui_input.modifiers.mac_cmd;
+                let is_modifier = matches!(
+                    event.code,
+                    Code::ShiftLeft | Code::ShiftRight | Code::ControlLeft | Code::ControlRight
+                        | Code::AltLeft | Code::AltRight | Code::MetaLeft | Code::MetaRight
+                );
+                if !is_modifier
+                    && !self.egui_ctx.wants_keyboard_input()
+                    && (command_held || !crate::translate::is_typing_key(event.code))
+                {
+                    return EventStatus::Ignored;
+                }
+
+                if let Some(key) = crate::translate::translate_virtual_key(&event.key)
+                    .or_else(|| crate::translate::translate_code(event.code))
+                {
                     self.egui_input.events.push(egui::Event::Key {
                         key,
-                        physical_key: None,
+                        physical_key: crate::translate::translate_code(event.code),
                         pressed,
                         repeat: event.repeat,
                         modifiers: self.egui_input.modifiers,

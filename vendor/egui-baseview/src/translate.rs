@@ -116,3 +116,36 @@ pub(crate) fn translate_cursor_icon(cursor: egui::CursorIcon) -> baseview::Mouse
         egui::CursorIcon::ZoomOut => baseview::MouseCursor::ZoomOut,
     }
 }
+
+/// PVSYNTH patch: layout-independent physical key (e.g. the key labelled "A" on a QWERTY
+/// keyboard reports `Key::A` regardless of Shift, Caps Lock or the active keyboard layout).
+pub(crate) fn translate_code(code: keyboard_types::Code) -> Option<egui::Key> {
+    use egui::Key;
+    use keyboard_types::Code as C;
+    Some(match code {
+        C::KeyA => Key::A, C::KeyB => Key::B, C::KeyC => Key::C, C::KeyD => Key::D,
+        C::KeyE => Key::E, C::KeyF => Key::F, C::KeyG => Key::G, C::KeyH => Key::H,
+        C::KeyI => Key::I, C::KeyJ => Key::J, C::KeyK => Key::K, C::KeyL => Key::L,
+        C::KeyM => Key::M, C::KeyN => Key::N, C::KeyO => Key::O, C::KeyP => Key::P,
+        C::KeyQ => Key::Q, C::KeyR => Key::R, C::KeyS => Key::S, C::KeyT => Key::T,
+        C::KeyU => Key::U, C::KeyV => Key::V, C::KeyW => Key::W, C::KeyX => Key::X,
+        C::KeyY => Key::Y, C::KeyZ => Key::Z,
+        C::Digit0 => Key::Num0, C::Digit1 => Key::Num1, C::Digit2 => Key::Num2,
+        C::Digit3 => Key::Num3, C::Digit4 => Key::Num4, C::Digit5 => Key::Num5,
+        C::Digit6 => Key::Num6, C::Digit7 => Key::Num7, C::Digit8 => Key::Num8,
+        C::Digit9 => Key::Num9,
+        C::Semicolon => Key::Semicolon, C::Quote => Key::Quote, C::Comma => Key::Comma,
+        C::Period => Key::Period, C::BracketLeft => Key::OpenBracket,
+        C::BracketRight => Key::CloseBracket, C::Minus => Key::Minus, C::Equal => Key::Equals,
+        C::Space => Key::Space,
+        _ => return None,
+    })
+}
+
+/// PVSYNTH patch: keys a plugin may claim for musical typing. Everything else (Space, function
+/// keys, arrows, anything with Cmd/Ctrl held) is passed back to the host so DAW shortcuts such
+/// as Space = play and Cmd+S = save keep working while the plugin window has focus.
+pub(crate) fn is_typing_key(code: keyboard_types::Code) -> bool {
+    use keyboard_types::Code as C;
+    !matches!(code, C::Space) && translate_code(code).is_some()
+}

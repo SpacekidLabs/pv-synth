@@ -338,12 +338,29 @@ impl Engine {
         }
     }
 
+    /// Release every note voice started on `channel`.
+    pub fn release_channel(&mut self, channel: u8) {
+        for v in &mut self.voices {
+            if v.active && v.note != DRONE_NOTE && v.channel == channel {
+                v.releasing = true;
+            }
+        }
+    }
+
     pub fn all_notes_off(&mut self) {
         for v in &mut self.voices {
             if v.note != DRONE_NOTE {
                 v.releasing = true;
             }
         }
+    }
+
+    /// Bitmask of notes currently held (bit n = MIDI note n), for the on-screen keyboard.
+    pub fn held_notes(&self) -> u128 {
+        self.voices
+            .iter()
+            .filter(|v| v.active && !v.releasing && v.note < 128)
+            .fold(0u128, |mask, v| mask | (1u128 << v.note))
     }
 
     pub fn active_voices(&self) -> usize {
