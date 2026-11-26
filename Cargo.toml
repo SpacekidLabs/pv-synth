@@ -1,0 +1,41 @@
+[package]
+name = "pvsynth"
+version = "0.1.0"
+edition = "2021"
+description = "Real-time phase vocoder synthesizer: scrub, freeze and smear the phase of an audio sample"
+license = "ISC"
+
+[workspace]
+members = ["xtask"]
+exclude = ["vendor"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# Panics (in debug builds) if the audio thread allocates. Off by default because it slows debug builds.
+assert_process_allocs = ["nih_plug/assert_process_allocs"]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de42101" }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de42101" }
+realfft = "3.4"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "flac", "pcm", "aiff", "mp3", "ogg", "vorbis", "adpcm"] }
+rtrb = "0.3"
+atomic_float = "0.1"
+serde = { version = "1", features = ["derive"] }
+rfd = "0.15"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
+
+# Vendored egui-baseview with a small patch that forwards OS file drag-and-drop events
+# (which baseview already supports on macOS and Windows) into egui. See vendor/egui-baseview/src/window.rs.
+[patch."https://github.com/BillyDM/egui-baseview.git"]
+egui-baseview = { path = "vendor/egui-baseview" }

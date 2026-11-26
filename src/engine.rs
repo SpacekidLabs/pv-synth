@@ -1,0 +1,782 @@
+//! Real-time resynthesis: fractional playheads, phase accumulation, transient re-alignment,
+//! phase randomisation, spectral pitch shifting and overlap-add — for a pool of MIDI voices.
+//!
+//! All buffers are sized for [`MAX_FFT_SIZE`] at construction, and every supported FFT size is
+//! planned up front, so nothing reachable from [`Engine::next_frame`], [`Engine::note_on`] or
+//! [`Engine::note_off`] allocates, locks or does I/O.
+
+use crate::analysis::Analysis;
+use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
+use realfft::num_complex::Complex32;
+use realfft::RealFftPlanner;
+use std::f32::consts::{PI, TAU};
+
+pub const OUT_CHANNELS: usize = 2;
+pub const MAX_VOICES: usize = 8;
+/// Note number used for the always-on drone voice.
+const DRONE_NOTE: u8 = 255;
+
+/// Per-hop control values (read from plugin parameters once per block).
+#[derive(Clone, Copy, Debug)]
+pub struct HopParams {
+    /// Playhead speed in analysis frames per synthesis hop (R_s = R_a, so 1.0 = original tempo).
+    pub speed: f32,
+    pub freeze: bool,
+    /// 0 = never re-align; 1 = re-align on every detected onset.
+    pub transient_preserve: f32,
+    /// Bins quieter than this fraction of the frame's loudest bin get random phase.
+    pub noise_threshold: f32,
+    /// 0 = coherent phase vocoder, 1 = fully random phase (PaulStretch-style wash).
+    pub incoherence: f32,
+}
+
+/// Linear attack / release, expressed as per-sample increments.
+#[derive(Clone, Copy, Debug)]
+pub struct EnvParams {
+    pub attack_step: f32,
+    pub release_step: f32,
+}
+
+impl EnvParams {
+    pub fn from_ms(attack_ms: f32, release_ms: f32, sample_rate: f32) -> Self {
+        Self {
+            attack_step: 1.0 / (attack_ms.max(0.1) * 0.001 * sample_rate),
+            release_step: 1.0 / (release_ms.max(0.1) * 0.001 * sample_rate),
+        }
+    }
+    /// Gate fully open immediately and never fade (used by tests and the drone).
+    pub const INSTANT: Self = Self {
+        attack_step: 1.0,
+        release_step: 1.0,
+    };
+}
+
+struct SizeTables {
+    fft: Fft,
+    window: Vec<f32>,
+    /// Synthesis-window × OLA × 1/N (realfft's inverse is unnormalised).
+    out_gain: f32,
+}
+
+/// One sounding instance of the resynthesiser: its own playhead, phases and OLA buffers.
+struct Voice {
+    active: bool,
+    releasing: bool,
+    note: u8,
+    channel: u8,
+    voice_id: Option<i32>,
+    /// Higher = newer; used for voice stealing.
+    age: u64,
+    velocity: f32,
+    env: f32,
+    /// Pitch ratio from the note (pitch bend is applied on top, live).
+    ratio: f32,
+    /// Follow the engine's free-running master playhead instead of owning one.
+    follow_master: bool,
+    playhead: f64,
+    last_frame: usize,
+    pending_vertical_reset: bool,
+
+    running_phase: [Vec<f32>; OUT_CHANNELS],
+    accum: [Vec<f32>; OUT_CHANNELS],
+    out: [Vec<f32>; OUT_CHANNELS],
+    out_pos: usize,
+}
+
+impl Voice {
+    fn new() -> Self {
+        let bins = stft::num_bins(MAX_FFT_SIZE);
+        Self {
+            active: false,
+            releasing: false,
+            note: 0,
+            channel: 0,
+            voice_id: None,
+            age: 0,
+            velocity: 1.0,
+            env: 0.0,
+            ratio: 1.0,
+            follow_master: false,
+            playhead: 0.0,
+            last_frame: 0,
+            pending_vertical_reset: true,
+            running_phase: std::array::from_fn(|_| vec![0.0; bins]),
+            accum: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
+            out: std::array::from_fn(|_| vec![0.0; stft::hop_size(MAX_FFT_SIZE)]),
+            out_pos: usize::MAX,
+        }
+    }
+
+    fn clear_dsp(&mut self) {
+        for c in 0..OUT_CHANNELS {
+            self.running_phase[c].fill(0.0);
+            self.accum[c].fill(0.0);
+            self.out[c].fill(0.0);
+        }
+        self.out_pos = usize::MAX;
+        self.pending_vertical_reset = true;
+    }
+}
+
+/// Scratch shared by all voices (only one voice synthesises at a time).
+struct Scratch {
+    mag: Vec<f32>,
+    adv: Vec<f32>,
+    src_phase: Vec<f32>,
+    map_mag: Vec<f32>,
+    map_adv: Vec<f32>,
+    map_best: Vec<f32>,
+    map_src: Vec<u32>,
+    rand_noise: Vec<f32>,
+    rand_incoh: Vec<f32>,
+    spectrum: Vec<Complex32>,
+    frame: Vec<f32>,
+    rng: u32,
+}
+
+impl Scratch {
+    #[inline]
+    fn rand_bipolar(&mut self) -> f32 {
+        // xorshift32 -> [-1, 1)
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x >> 8) as f32 * (2.0 / (1u32 << 24) as f32) - 1.0
+    }
+}
+
+pub struct Engine {
+    analysis: Option<Box<Analysis>>,
+    tables: Vec<SizeTables>,
+    size_idx: usize,
+    scratch: Scratch,
+    voices: Vec<Voice>,
+    next_age: u64,
+    /// Free-running transport playhead (fractional frame). Drives the drone and non-retriggered
+    /// voices; always advances by `speed` per hop unless frozen.
+    master: f64,
+    master_counter: usize,
+    /// Pitch-bend ratio applied to every note voice.
+    bend_ratio: f32,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    /// Allocates everything. Call off the audio thread.
+    pub fn new() -> Self {
+        let mut planner = RealFftPlanner::new();
+        let tables = FFT_SIZES
+            .iter()
+            .map(|&n| {
+                let window = stft::hann(n);
+                let out_gain = stft::ola_compensation(&window, stft::hop_size(n)) / n as f32;
+                SizeTables {
+                    fft: Fft::new(&mut planner, n),
+                    window,
+                    out_gain,
+                }
+            })
+            .collect();
+        let bins = stft::num_bins(MAX_FFT_SIZE);
+        Self {
+            analysis: None,
+            tables,
+            size_idx: 0,
+            scratch: Scratch {
+                mag: vec![0.0; bins],
+                adv: vec![0.0; bins],
+                src_phase: vec![0.0; bins],
+                map_mag: vec![0.0; bins],
+                map_adv: vec![0.0; bins],
+                map_best: vec![0.0; bins],
+                map_src: vec![0; bins],
+                rand_noise: vec![0.0; bins],
+                rand_incoh: vec![0.0; bins],
+                spectrum: vec![Complex32::default(); bins],
+                frame: vec![0.0; MAX_FFT_SIZE],
+                rng: 0x9E37_79B9,
+            },
+            voices: (0..MAX_VOICES).map(|_| Voice::new()).collect(),
+            next_age: 1,
+            master: 0.0,
+            master_counter: 0,
+            bend_ratio: 1.0,
+        }
+    }
+
+    /// Swap in a new analysis. Returns the previous one so the caller can ship it off the audio
+    /// thread for deallocation. Does not allocate.
+    pub fn set_analysis(&mut self, analysis: Box<Analysis>) -> Option<Box<Analysis>> {
+        self.size_idx = FFT_SIZES
+            .iter()
+            .position(|&n| n == analysis.fft_size)
+            .unwrap_or(0);
+        let old = self.analysis.replace(analysis);
+        self.reset();
+        old
+    }
+
+    pub fn has_sample(&self) -> bool {
+        self.analysis.is_some()
+    }
+
+    fn hop(&self) -> usize {
+        stft::hop_size(FFT_SIZES[self.size_idx])
+    }
+
+    fn loop_len(&self) -> f64 {
+        self.analysis
+            .as_ref()
+            .map_or(1.0, |a| (a.num_frames.saturating_sub(1)).max(1) as f64)
+    }
+
+    /// Clear all synthesis state. Note voices are stopped; the drone (if on) keeps going.
+    pub fn reset(&mut self) {
+        let max = self.loop_len();
+        self.master = self.master.clamp(0.0, max);
+        self.master_counter = 0;
+        for v in &mut self.voices {
+            v.clear_dsp();
+            v.playhead = v.playhead.clamp(0.0, max);
+            v.last_frame = v.playhead as usize;
+            if v.note != DRONE_NOTE {
+                v.active = false;
+            }
+        }
+    }
+
+    /// Master playhead as a fraction 0..1 of the sample.
+    pub fn position(&self) -> f32 {
+        (self.master / self.loop_len()) as f32
+    }
+
+    /// Fill `out` with each voice's playhead (0..1), or a negative value for idle voices.
+    pub fn voice_positions(&self, out: &mut [f32; MAX_VOICES]) {
+        let len = self.loop_len();
+        for (o, v) in out.iter_mut().zip(&self.voices) {
+            *o = if v.active && v.note != DRONE_NOTE && !v.follow_master {
+                (v.playhead / len) as f32
+            } else {
+                -1.0
+            };
+        }
+    }
+
+    /// Jump the master playhead and every retriggered voice (scrubbing). Large jumps re-align
+    /// phases vertically so the new position starts crisp.
+    pub fn seek(&mut self, normalized: f32) {
+        let target = normalized.clamp(0.0, 1.0) as f64 * self.loop_len();
+        self.master = target;
+        for v in &mut self.voices {
+            if (target - v.playhead).abs() > 2.0 {
+                v.pending_vertical_reset = true;
+            }
+            v.playhead = target;
+            v.last_frame = target as usize;
+        }
+    }
+
+    pub fn set_pitch_bend(&mut self, semitones: f32) {
+        self.bend_ratio = 2f32.powf(semitones / 12.0);
+    }
+
+    /// Turn the always-on drone voice (unpitched, follows the master playhead) on or off.
+    pub fn set_drone(&mut self, on: bool, p: &HopParams) {
+        let idx = self
+            .voices
+            .iter()
+            .position(|v| v.active && v.note == DRONE_NOTE);
+        match (on, idx) {
+            (true, None) => {
+                self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, None, p);
+            }
+            (false, Some(i)) => self.voices[i].releasing = true,
+            // Re-open a drone that was fading out.
+            (true, Some(i)) => self.voices[i].releasing = false,
+            (false, None) => {}
+        }
+    }
+
+    /// Start a voice. `start` = Some(position 0..1) gives the voice its own playhead starting
+    /// there (retrigger); None makes it follow the free-running master playhead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_on(
+        &mut self,
+        note: u8,
+        channel: u8,
+        voice_id: Option<i32>,
+        velocity: f32,
+        ratio: f32,
+        start: Option<f32>,
+        p: &HopParams,
+    ) {
+        if self.analysis.is_some() {
+            self.start_voice(note, channel, voice_id, velocity, ratio, start, p);
+        }
+    }
+
+    pub fn note_off(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
+        for v in &mut self.voices {
+            if v.active && !v.releasing && v.note != DRONE_NOTE && matches(v, note, channel, voice_id) {
+                v.releasing = true;
+            }
+        }
+    }
+
+    pub fn choke(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
+        for v in &mut self.voices {
+            if v.active && v.note != DRONE_NOTE && matches(v, note, channel, voice_id) {
+                v.active = false;
+            }
+        }
+    }
+
+    pub fn all_notes_off(&mut self) {
+        for v in &mut self.voices {
+            if v.note != DRONE_NOTE {
+                v.releasing = true;
+            }
+        }
+    }
+
+    pub fn active_voices(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_voice(
+        &mut self,
+        note: u8,
+        channel: u8,
+        voice_id: Option<i32>,
+        velocity: f32,
+        ratio: f32,
+        start: Option<f32>,
+        p: &HopParams,
+    ) {
+        // Free voice, else steal the quietest releasing one, else the oldest (never the drone).
+        let idx = self
+            .voices
+            .iter()
+            .position(|v| !v.active)
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.releasing && v.note != DRONE_NOTE)
+                    .min_by(|a, b| a.1.env.total_cmp(&b.1.env))
+                    .map(|(i, _)| i)
+            })
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.note != DRONE_NOTE)
+                    .min_by_key(|(_, v)| v.age)
+                    .map(|(i, _)| i)
+            });
+        let Some(idx) = idx else { return };
+
+        let loop_len = self.loop_len();
+        let age = self.next_age;
+        self.next_age += 1;
+        let master = self.master;
+        let v = &mut self.voices[idx];
+        v.clear_dsp();
+        v.active = true;
+        v.releasing = false;
+        v.note = note;
+        v.channel = channel;
+        v.voice_id = voice_id;
+        v.age = age;
+        v.velocity = velocity;
+        v.env = if note == DRONE_NOTE { 1.0 } else { 0.0 };
+        v.ratio = ratio;
+        v.follow_master = start.is_none();
+        v.playhead = match start {
+            Some(s) => s.clamp(0.0, 1.0) as f64 * loop_len,
+            None => master,
+        };
+        v.last_frame = v.playhead as usize;
+
+        // Prime the overlap-add so the note speaks at full level right away instead of after a
+        // whole window: synthesise OVERLAP-1 hops in place and throw their output away.
+        let mut held = *p;
+        held.freeze = true;
+        for _ in 0..stft::OVERLAP - 1 {
+            self.synthesize_voice(idx, &held);
+        }
+        let v = &mut self.voices[idx];
+        v.out_pos = usize::MAX;
+    }
+
+    /// Produce one output sample per channel (sum of all voices).
+    #[inline]
+    pub fn next_frame(&mut self, p: &HopParams, env: &EnvParams) -> [f32; OUT_CHANNELS] {
+        let mut out = [0.0f32; OUT_CHANNELS];
+        if self.analysis.is_none() {
+            return out;
+        }
+        let hop = self.hop();
+
+        // Master transport.
+        self.master_counter += 1;
+        if self.master_counter >= hop {
+            self.master_counter = 0;
+            if !p.freeze {
+                self.master = (self.master + p.speed as f64).rem_euclid(self.loop_len());
+            }
+        }
+
+        for i in 0..MAX_VOICES {
+            if !self.voices[i].active {
+                continue;
+            }
+            if self.voices[i].out_pos >= hop {
+                self.synthesize_voice(i, p);
+                self.voices[i].out_pos = 0;
+            }
+            let v = &mut self.voices[i];
+            if v.releasing {
+                v.env -= env.release_step;
+                if v.env <= 0.0 {
+                    v.env = 0.0;
+                    v.active = false;
+                }
+            } else if v.env < 1.0 {
+                v.env = (v.env + env.attack_step).min(1.0);
+            }
+            let g = v.env * v.velocity;
+            let s = v.out_pos;
+            v.out_pos += 1;
+            out[0] += v.out[0][s] * g;
+            out[1] += v.out[1][s] * g;
+        }
+        out
+    }
+
+    fn synthesize_voice(&mut self, vi: usize, p: &HopParams) {
+        let Some(a) = self.analysis.as_deref() else {
+            return;
+        };
+        let n = a.fft_size;
+        let hop = a.hop;
+        let bins = a.num_bins;
+        let loop_len = (a.num_frames.saturating_sub(1)).max(1) as f64;
+        let v = &mut self.voices[vi];
+        let s = &mut self.scratch;
+        let tables = &mut self.tables[self.size_idx];
+        let ratio = if v.note == DRONE_NOTE {
+            1.0
+        } else {
+            v.ratio * self.bend_ratio
+        };
+
+        // --- 1. Playhead ---------------------------------------------------------------
+        if v.follow_master {
+            v.playhead = self.master;
+        } else if !p.freeze {
+            v.playhead = (v.playhead + p.speed as f64).rem_euclid(loop_len);
+        }
+        let i0 = (v.playhead.floor() as usize).min(a.num_frames - 1);
+        let i1 = (i0 + 1).min(a.num_frames - 1);
+        let frac = (v.playhead - i0 as f64) as f32;
+
+        // --- 2. Did we cross an onset? -------------------------------------------------
+        let mut reset_frame = v.pending_vertical_reset.then_some(i0);
+        if reset_frame.is_none() && p.transient_preserve > 0.0 && i0 != v.last_frame {
+            let threshold = 1.0 - p.transient_preserve;
+            let forward = p.speed >= 0.0;
+            let nf = a.num_frames;
+            let steps = if forward {
+                (i0 + nf - v.last_frame) % nf
+            } else {
+                (v.last_frame + nf - i0) % nf
+            };
+            // Bounded so wrapping round the loop end doesn't scan the whole file.
+            let mut best = 0.0f32;
+            for step in 1..=steps.min(8) {
+                let m = if forward {
+                    (v.last_frame + step) % nf
+                } else {
+                    (v.last_frame + nf - step) % nf
+                };
+                let strength = a.onset[m];
+                if strength > 0.0 && strength >= threshold && strength > best {
+                    best = strength;
+                    reset_frame = Some(m);
+                }
+            }
+        }
+        v.last_frame = i0;
+        v.pending_vertical_reset = false;
+
+        // One set of random numbers per hop, shared by both channels so the stereo image
+        // stays put while the phases wander.
+        let need_noise = p.noise_threshold > 0.0;
+        let need_incoh = p.incoherence > 0.0;
+        for k in 0..bins {
+            s.rand_noise[k] = if need_noise { s.rand_bipolar() } else { 0.0 };
+            s.rand_incoh[k] = if need_incoh { s.rand_bipolar() } else { 0.0 };
+        }
+
+        let identity = (ratio - 1.0).abs() < 1e-5;
+        let channels_to_render = a.num_channels.min(OUT_CHANNELS);
+        for c in 0..channels_to_render {
+            // --- 3. Interpolated magnitude and phase advance at the fractional playhead ---
+            let (m0, m1) = (a.mag(c, i0), a.mag(c, i1));
+            let (d0, d1) = (a.dphi_t(c, i0), a.dphi_t(c, i1));
+            for k in 0..bins {
+                s.mag[k] = m0[k] + (m1[k] - m0[k]) * frac;
+                s.adv[k] = d0[k] + (d1[k] - d0[k]) * frac;
+            }
+            let peak = a.frame_peak(c, i0) + (a.frame_peak(c, i1) - a.frame_peak(c, i0)) * frac;
+            let noise_floor = p.noise_threshold * peak;
+            let phase = &mut v.running_phase[c];
+
+            // Vertical coherence: rebuild source-domain phases bin-to-bin from the onset frame,
+            // anchored to this voice's current bin-0 phase.
+            if let Some(m) = reset_frame {
+                let df = a.dphi_f(c, m);
+                s.src_phase[0] = stft::princarg(phase[0] + s.adv[0]);
+                for k in 1..bins {
+                    s.src_phase[k] = stft::princarg(s.src_phase[k - 1] + df[k]);
+                }
+            }
+
+            // --- 4. Pitch: move bin k to bin round(k·r), scaling its phase advance by r ---
+            if identity {
+                s.map_mag[..bins].copy_from_slice(&s.mag[..bins]);
+                s.map_adv[..bins].copy_from_slice(&s.adv[..bins]);
+                for (k, src) in s.map_src[..bins].iter_mut().enumerate() {
+                    *src = k as u32;
+                }
+            } else {
+                // Peak-locked shifting (Laroche & Dolson): every bin in a peak's region of
+                // influence moves by the *same integer* offset, so the window's main-lobe shape
+                // and the bins' relative phases survive; their advance is raised to the peak's
+                // new frequency.
+                s.map_mag[..bins].fill(0.0);
+                s.map_best[..bins].fill(-1.0);
+                for t in 0..bins {
+                    // Empty bins still rotate at their centre frequency.
+                    s.map_adv[t] = TAU * t as f32 * hop as f32 / n as f32;
+                    s.map_src[t] = u32::MAX;
+                }
+                let mut k = 0;
+                while k < bins {
+                    // Next peak at or after k, and the boundary halfway to the one after it.
+                    let peak = (k..bins)
+                        .find(|&j| is_peak(&s.mag[..bins], j))
+                        .unwrap_or(bins - 1);
+                    let next = (peak + 1..bins)
+                        .find(|&j| is_peak(&s.mag[..bins], j))
+                        .unwrap_or(bins);
+                    let end = if next == bins { bins } else { (peak + next).div_ceil(2) };
+                    let shift = (peak as f32 * ratio).round() as isize - peak as isize;
+                    let extra = (ratio - 1.0) * s.adv[peak];
+                    for j in k..end {
+                        let t = j as isize + shift;
+                        if t < 0 || t >= bins as isize {
+                            continue;
+                        }
+                        let t = t as usize;
+                        s.map_mag[t] += s.mag[j];
+                        if s.mag[j] > s.map_best[t] {
+                            s.map_best[t] = s.mag[j];
+                            s.map_adv[t] = s.adv[j] + extra;
+                            s.map_src[t] = j as u32;
+                        }
+                    }
+                    k = end;
+                }
+            }
+
+            // --- 5. Phase: vertical reset or horizontal integration (spins even when frozen) ---
+            for t in 0..bins {
+                let src = s.map_src[t];
+                phase[t] = if reset_frame.is_some() && src != u32::MAX {
+                    s.src_phase[src as usize]
+                } else {
+                    stft::princarg(phase[t] + s.map_adv[t])
+                };
+                // --- 6. Noise bins and global incoherence ---
+                if s.map_mag[t] < noise_floor {
+                    phase[t] = s.rand_noise[t] * PI;
+                }
+                if need_incoh {
+                    phase[t] = stft::princarg(phase[t] + p.incoherence * s.rand_incoh[t] * PI);
+                }
+                s.spectrum[t] = stft::from_polar(s.map_mag[t], phase[t]);
+            }
+
+            // --- 7. IFFT, synthesis window, overlap-add ---
+            let frame = &mut s.frame[..n];
+            tables.fft.inverse(&mut s.spectrum[..bins], frame);
+            let acc = &mut v.accum[c][..n];
+            for ((acc, &x), &w) in acc.iter_mut().zip(frame.iter()).zip(&tables.window) {
+                *acc += x * w * tables.out_gain;
+            }
+            v.out[c][..hop].copy_from_slice(&acc[..hop]);
+            acc.copy_within(hop.., 0);
+            acc[n - hop..].fill(0.0);
+        }
+        // Mono source: duplicate rather than render twice.
+        for c in channels_to_render..OUT_CHANNELS {
+            let (src, dst) = v.out.split_at_mut(c);
+            dst[0][..hop].copy_from_slice(&src[0][..hop]);
+        }
+    }
+}
+
+#[inline]
+fn is_peak(mag: &[f32], k: usize) -> bool {
+    let left = k == 0 || mag[k] > mag[k - 1];
+    let right = k + 1 >= mag.len() || mag[k] >= mag[k + 1];
+    left && right
+}
+
+fn matches(v: &Voice, note: u8, channel: u8, voice_id: Option<i32>) -> bool {
+    match (voice_id, v.voice_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => v.note == note && v.channel == channel,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(speed: f32, freeze: bool) -> HopParams {
+        HopParams {
+            speed,
+            freeze,
+            transient_preserve: 0.0,
+            noise_threshold: 0.0,
+            incoherence: 0.0,
+        }
+    }
+
+    fn sine(freq: f32, sr: f32, len: usize) -> Vec<f32> {
+        (0..len).map(|i| 0.5 * (TAU * freq * i as f32 / sr).sin()).collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    /// Estimate frequency by counting zero crossings.
+    fn zc_freq(x: &[f32], sr: f32) -> f32 {
+        let crossings = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        crossings as f32 * sr / x.len() as f32
+    }
+
+    fn engine_with(sig: Vec<f32>, n: usize, sr: f32) -> Engine {
+        let mut e = Engine::new();
+        e.set_analysis(Box::new(Analysis::compute(&[sig], n, sr)));
+        e
+    }
+
+    #[test]
+    fn unity_speed_reproduces_sine_level_and_pitch() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+        let p = params(1.0, false);
+        e.set_drone(true, &p);
+        let out: Vec<f32> = (0..60_000)
+            .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0])
+            .collect();
+        let steady = &out[8_000..56_000];
+        assert!((rms(steady) - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {}", rms(steady));
+        assert!((zc_freq(steady, sr) - 440.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn freeze_holds_pitch_and_level() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(1234.0, sr, 48_000), 4096, sr);
+        e.seek(0.5);
+        let p = params(1.0, true);
+        e.set_drone(true, &p);
+        let out: Vec<f32> = (0..200_000)
+            .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[1])
+            .collect();
+        let steady = &out[10_000..];
+        for chunk in steady.chunks(19_000) {
+            assert!((rms(chunk) - 0.5 / 2f32.sqrt()).abs() < 0.03, "rms {}", rms(chunk));
+        }
+        assert!((zc_freq(steady, sr) - 1234.0).abs() < 3.0);
+        assert!((e.position() - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn full_incoherence_keeps_energy() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(300.0, sr, 48_000), 2048, sr);
+        let mut p = params(0.0, true);
+        p.incoherence = 1.0;
+        e.set_drone(true, &p);
+        let out: Vec<f32> = (0..96_000)
+            .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0])
+            .collect();
+        let level = rms(&out[8_000..]);
+        assert!(level > 0.1 && level < 0.6, "rms {level}");
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn note_transposes_and_releases() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 48_000), 4096, sr);
+        let p = params(1.0, true);
+        let env = EnvParams::from_ms(5.0, 50.0, sr);
+        // A fifth up.
+        let ratio = 2f32.powf(7.0 / 12.0);
+        e.note_on(67, 0, None, 1.0, ratio, Some(0.5), &p);
+        // Primed overlap-add: near full level within a couple of ms.
+        let first: Vec<f32> = (0..2_048).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert!(rms(&first[512..]) > 0.25, "slow attack: {}", rms(&first[512..]));
+        let held: Vec<f32> = (0..48_000).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert!((zc_freq(&held, sr) - 440.0 * ratio).abs() < 4.0, "{}", zc_freq(&held, sr));
+        assert!(rms(&held) > 0.25);
+
+        e.note_off(67, 0, None);
+        let tail: Vec<f32> = (0..4_800).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert_eq!(e.active_voices(), 0);
+        assert!(rms(&tail[2_400..]) == 0.0);
+    }
+
+    #[test]
+    fn note_from_sample_start_keeps_full_level() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+        let p = params(1.0, false);
+        e.note_on(60, 0, None, 1.0, 1.0, Some(0.0), &p);
+        let out: Vec<f32> = (0..40_000)
+            .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0])
+            .collect();
+        assert!((rms(&out[4_000..]) - 0.5 / 2f32.sqrt()).abs() < 0.02, "rms {}", rms(&out[4_000..]));
+    }
+
+    #[test]
+    fn chord_uses_separate_voices_and_steals_when_full() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(220.0, sr, 24_000), 2048, sr);
+        let p = params(1.0, false);
+        for i in 0..(MAX_VOICES as u8 + 2) {
+            e.note_on(60 + i, 0, None, 0.5, 1.0, Some(0.0), &p);
+        }
+        assert_eq!(e.active_voices(), MAX_VOICES);
+        let out: Vec<f32> = (0..4_096)
+            .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0])
+            .collect();
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+}
