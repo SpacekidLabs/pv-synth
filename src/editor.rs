@@ -22,8 +22,11 @@ use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod screenshots;
+
 pub const WIDTH: u32 = 880;
-pub const HEIGHT: u32 = 610;
+pub const HEIGHT: u32 = 524;
 
 mod palette {
     use super::Color32;
@@ -109,7 +112,9 @@ pub fn create(
         params.editor_state.clone(),
         state,
         |ctx, _| apply_style(ctx),
-        move |ctx, setter, st| draw(ctx, setter, &params, &shared, &executor, st),
+        move |ctx, setter, st| {
+            draw(ctx, setter, &params, &shared, &|| executor.execute_background(Task::Load), st)
+        },
     )
 }
 
@@ -138,7 +143,7 @@ fn draw(
     setter: &ParamSetter,
     params: &PvParams,
     shared: &Shared,
-    executor: &AsyncExecutor<PvSynth>,
+    load: &dyn Fn(),
     st: &mut EditorState,
 ) {
     // Free buffers the audio thread has finished with (cheap when empty).
@@ -146,13 +151,13 @@ fn draw(
         while g.pop().is_ok() {}
     }
 
-    handle_file_drop(ctx, params, shared, executor);
+    handle_file_drop(ctx, params, shared, load);
     handle_typing(ctx, shared, st);
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(12)))
         .show(ctx, |ui| {
-            header(ui, setter, params, shared, executor);
+            header(ui, setter, params, shared, load);
             ui.add_space(6.0);
             waveform(ui, setter, params, shared);
             ui.add_space(8.0);
@@ -197,25 +202,25 @@ fn header(
     setter: &ParamSetter,
     params: &PvParams,
     shared: &Shared,
-    executor: &AsyncExecutor<PvSynth>,
+    load: &dyn Fn(),
 ) {
     let loading = shared.loading.load(Ordering::Acquire);
     ui.horizontal(|ui| {
         ui.label(RichText::new("PV SYNTH").size(20.0).strong().color(TEXT));
         ui.label(RichText::new("phase vocoder").size(12.0).color(DIM));
         ui.add_space(10.0);
-        let load = ui.add_enabled(
+        let load_button = ui.add_enabled(
             !loading,
             egui::Button::new(RichText::new("Load sample…").color(TEXT))
                 .corner_radius(CornerRadius::same(5)),
         );
-        if load.clicked() {
+        if load_button.clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Audio", &AUDIO_EXTENSIONS)
                 .pick_file()
             {
                 params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-                executor.execute_background(Task::Load);
+                load();
             }
         }
         if loading {
@@ -231,7 +236,7 @@ fn header(
                 let n = sizes[1 - i];
                 if n != current {
                     params.sample.write().unwrap().fft_size = n;
-                    executor.execute_background(Task::Load);
+                    load();
                 }
             }
             ui.label(RichText::new("FFT").size(11.0).color(DIM));
@@ -338,7 +343,7 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
         );
         painter.line_segment(
             [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
-            Stroke::new(1.0, Color32::from_white_alpha(6)),
+            Stroke::new(1.0, Color32::from_rgb(24, 27, 33)),
         );
         painter.text(
             Pos2::new(x + 3.0, rect.top() + 2.0),
@@ -362,9 +367,9 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
         let x = x_at(pos);
         // Brighter left of the playhead: shows what's been played in this pass.
         let color = if pos <= playhead {
-            ACCENT.linear_multiply(0.85)
+            ACCENT
         } else {
-            ACCENT.linear_multiply(0.45)
+            Color32::from_rgb(52, 128, 108)
         };
         painter.line_segment(
             [
@@ -436,7 +441,7 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
         let t = ((p.x - wave.left()) / wave.width()).clamp(0.0, 1.0);
         painter.line_segment(
             [Pos2::new(p.x, wave.top()), Pos2::new(p.x, wave.bottom())],
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            Stroke::new(1.0, Color32::from_rgb(70, 76, 90)),
         );
         painter.text(
             Pos2::new(p.x + 5.0, wave.bottom() - 12.0),
@@ -850,7 +855,7 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
             ui.add_space(10.0);
             let retrig = params.retrigger.value();
             ui.label(
-                RichText::new(if retrig { "notes start at ▼ position" } else { "notes follow the playhead" })
+                RichText::new(if retrig { "notes start at the orange marker" } else { "notes follow the playhead" })
                     .size(11.0)
                     .color(FAINT),
             );
@@ -866,13 +871,13 @@ fn handle_file_drop(
     ctx: &egui::Context,
     params: &PvParams,
     shared: &Shared,
-    executor: &AsyncExecutor<PvSynth>,
+    load: &dyn Fn(),
 ) {
     let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
     let Some(path) = dropped else { return };
     if is_audio_file(&path) {
         params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-        executor.execute_background(Task::Load);
+        load();
     } else {
         let mut info = shared.info.lock().unwrap();
         info.status = format!(

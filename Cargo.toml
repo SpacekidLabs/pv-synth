@@ -34,6 +34,10 @@ atomic_float = "0.1"
 serde = { version = "1", features = ["derive"] }
 rfd = "0.15"
 
+[dev-dependencies]
+# Writes the README screenshots (see src/editor/screenshots.rs).
+png = "0.17"
+
 [profile.release]
 lto = "thin"
 strip = "symbols"

@@ -117,23 +117,69 @@ fn ms_param(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
     .with_value_to_string(Arc::new(|v| format!("{v:.0}")))
 }
 
+/// Initial parameter values. `PvParams::default()` uses `ParamDefaults::default()`; the README
+/// screenshot renderer builds other looks from it (nih-plug has no public way to set a
+/// parameter outside a host).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParamDefaults {
+    pub position: f32,
+    pub speed: f32,
+    pub freeze: bool,
+    pub transient_preserve: f32,
+    pub noise_threshold: f32,
+    pub incoherence: f32,
+    pub gain_db: f32,
+    pub mode: PlayMode,
+    pub root_note: i32,
+    pub retrigger: bool,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub bend_range: i32,
+}
+
+impl Default for ParamDefaults {
+    fn default() -> Self {
+        Self {
+            position: 0.0,
+            speed: 1.0,
+            freeze: false,
+            transient_preserve: 0.5,
+            noise_threshold: 0.0,
+            incoherence: 0.0,
+            gain_db: 0.0,
+            mode: PlayMode::Notes,
+            root_note: 60,
+            retrigger: true,
+            attack_ms: 10.0,
+            release_ms: 400.0,
+            bend_range: 2,
+        }
+    }
+}
+
 impl Default for PvParams {
     fn default() -> Self {
+        Self::from_defaults(ParamDefaults::default())
+    }
+}
+
+impl PvParams {
+    pub(crate) fn from_defaults(d: ParamDefaults) -> Self {
         Self {
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
 
-            position: FloatParam::new("Position", 0.0, FloatRange::Linear { min: 0.0, max: 1.0 })
+            position: FloatParam::new("Position", d.position, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(1))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
-            speed: FloatParam::new("Speed", 1.0, FloatRange::Linear { min: -4.0, max: 4.0 })
+            speed: FloatParam::new("Speed", d.speed, FloatRange::Linear { min: -4.0, max: 4.0 })
                 .with_step_size(0.01)
                 .with_unit("x"),
-            freeze: BoolParam::new("Freeze", false),
+            freeze: BoolParam::new("Freeze", d.freeze),
             transient_preserve: FloatParam::new(
                 "Transient Preserve",
-                0.5,
+                d.transient_preserve,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_unit(" %")
@@ -141,7 +187,7 @@ impl Default for PvParams {
             .with_string_to_value(formatters::s2v_f32_percentage()),
             noise_threshold: FloatParam::new(
                 "Noise Threshold",
-                0.0,
+                d.noise_threshold,
                 FloatRange::Skewed {
                     min: 0.0,
                     max: 0.2,
@@ -151,7 +197,7 @@ impl Default for PvParams {
             .with_value_to_string(Arc::new(|v| format!("{v:.4}"))),
             incoherence: FloatParam::new(
                 "Incoherence",
-                0.0,
+                d.incoherence,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_unit(" %")
@@ -159,7 +205,7 @@ impl Default for PvParams {
             .with_string_to_value(formatters::s2v_f32_percentage()),
             gain: FloatParam::new(
                 "Gain",
-                util::db_to_gain(0.0),
+                util::db_to_gain(d.gain_db),
                 FloatRange::Skewed {
                     min: util::db_to_gain(-36.0),
                     max: util::db_to_gain(12.0),
@@ -171,13 +217,13 @@ impl Default for PvParams {
             .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
 
-            mode: EnumParam::new("Mode", PlayMode::Notes),
-            root_note: IntParam::new("Root Note", 60, IntRange::Linear { min: 0, max: 127 })
-                .with_value_to_string(Arc::new(|v| note_name(v))),
-            retrigger: BoolParam::new("Retrigger", true),
-            attack: ms_param("Attack", 10.0, 1.0, 5_000.0),
-            release: ms_param("Release", 400.0, 5.0, 10_000.0),
-            bend_range: IntParam::new("Bend Range", 2, IntRange::Linear { min: 0, max: 24 })
+            mode: EnumParam::new("Mode", d.mode),
+            root_note: IntParam::new("Root Note", d.root_note, IntRange::Linear { min: 0, max: 127 })
+                .with_value_to_string(Arc::new(note_name)),
+            retrigger: BoolParam::new("Retrigger", d.retrigger),
+            attack: ms_param("Attack", d.attack_ms, 1.0, 5_000.0),
+            release: ms_param("Release", d.release_ms, 5.0, 10_000.0),
+            bend_range: IntParam::new("Bend Range", d.bend_range, IntRange::Linear { min: 0, max: 24 })
                 .with_unit(" st"),
         }
     }

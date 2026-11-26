@@ -1,0 +1,356 @@
+//! Renders the editor offscreen to PNG for the README — no window, GPU or screen-capture
+//! permission needed. egui already turns every frame into anti-aliased triangle meshes, so a
+//! small software rasterizer is enough to reproduce what the plugin draws.
+//!
+//! Regenerate with:
+//! `cargo test --release render_readme_screenshots -- --ignored`
+
+use super::*;
+use crate::analysis::Analysis;
+use crate::{loader, ParamDefaults, PvParams, PvSynth, SampleInfo};
+use egui::epaint::{ClippedPrimitive, ImageData, Primitive, TextureId};
+use nih_plug::wrapper::state::PluginState;
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
+
+const PIXELS_PER_POINT: f32 = 2.0;
+
+/// A host stand-in: parameter changes from the editor are simply ignored.
+struct NullContext;
+
+impl GuiContext for NullContext {
+    fn plugin_api(&self) -> PluginApi {
+        PluginApi::Clap
+    }
+    fn request_resize(&self) -> bool {
+        false
+    }
+    unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
+    unsafe fn raw_set_parameter_normalized(&self, _: ParamPtr, _: f32) {}
+    unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
+    fn get_state(&self) -> PluginState {
+        PluginState {
+            version: String::new(),
+            params: Default::default(),
+            fields: Default::default(),
+        }
+    }
+    fn set_state(&self, _: PluginState) {}
+}
+
+/// A 12-second stereo demo sample: a slowly breathing chord pad with plucked notes on top.
+fn demo_sample(sr: f32) -> Vec<Vec<f32>> {
+    let n = (sr * 12.0) as usize;
+    let mut seed = 0x1234_5678u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let chord = [110.0, 164.81, 220.0, 277.18, 329.63];
+    let plucks = [440.0, 659.25, 554.37, 493.88, 880.0, 659.25, 739.99, 587.33];
+    let mut left = Vec::with_capacity(n);
+    let mut right = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 / sr;
+        let swell = 0.55 + 0.45 * (TAU * 0.11 * t - 1.2).sin();
+        let pad: f32 = chord
+            .iter()
+            .enumerate()
+            .map(|(j, f)| 0.07 * (TAU * f * t + j as f32).sin())
+            .sum::<f32>()
+            * swell;
+        let step = 1.5;
+        let k = (t / step) as usize;
+        let local = t - k as f32 * step;
+        let pluck = 0.45 * (-local * 5.0).exp() * (TAU * plucks[k % plucks.len()] * t).sin();
+        let air = 0.02 * noise();
+        left.push(pad + pluck + air);
+        right.push(pad * 0.95 + pluck * 0.85 - air);
+    }
+    vec![left, right]
+}
+
+struct Scene {
+    file: &'static str,
+    defaults: ParamDefaults,
+    playhead: f32,
+    voices: &'static [(f32, u8)],
+    hovered_file: Option<&'static str>,
+    focused: bool,
+}
+
+#[test]
+#[ignore = "writes docs/*.png; run explicitly to refresh README screenshots"]
+fn render_readme_screenshots() {
+    let sr = 48_000.0;
+    let channels = demo_sample(sr);
+    let analysis = Analysis::compute(&channels, 2048, sr);
+    let denom = (analysis.num_frames - 1) as f32;
+    let info = SampleInfo {
+        status: format!(
+            "Ambient Pad.wav — {:.2} s, 2 ch, 48000 Hz · {} frames · {} onsets",
+            channels[0].len() as f32 / sr,
+            analysis.num_frames,
+            analysis.onset_count()
+        ),
+        error: false,
+        overview: loader::overview(&channels, crate::OVERVIEW_BUCKETS),
+        duration_secs: channels[0].len() as f32 / sr,
+        onsets: analysis
+            .onset
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s > 0.0)
+            .map(|(m, s)| (m as f32 / denom, *s))
+            .collect(),
+    };
+
+    let scenes = [
+        Scene {
+            file: "screenshot-notes.png",
+            defaults: ParamDefaults {
+                position: 0.25,
+                speed: 0.5,
+                transient_preserve: 0.7,
+                attack_ms: 40.0,
+                release_ms: 1200.0,
+                ..Default::default()
+            },
+            playhead: 0.47,
+            voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
+            hovered_file: None,
+            focused: true,
+        },
+        Scene {
+            file: "screenshot-freeze.png",
+            defaults: ParamDefaults {
+                position: 0.62,
+                speed: 0.0,
+                freeze: true,
+                transient_preserve: 0.0,
+                noise_threshold: 0.02,
+                incoherence: 0.55,
+                mode: PlayMode::Drone,
+                gain_db: -3.0,
+                ..Default::default()
+            },
+            playhead: 0.62,
+            voices: &[],
+            hovered_file: None,
+            focused: false,
+        },
+        Scene {
+            file: "screenshot-drop.png",
+            defaults: ParamDefaults::default(),
+            playhead: 0.2,
+            voices: &[],
+            hovered_file: Some("/Users/me/Samples/Field Recording — Rain.flac"),
+            focused: true,
+        },
+    ];
+
+    let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for scene in &scenes {
+        let plugin = PvSynth::default();
+        let shared = plugin.shared.clone();
+        *shared.info.lock().unwrap() = SampleInfo {
+            status: info.status.clone(),
+            error: false,
+            overview: info.overview.clone(),
+            duration_secs: info.duration_secs,
+            onsets: info.onsets.clone(),
+        };
+        shared.playhead.store(scene.playhead, Ordering::Relaxed);
+        let mut held = 0u128;
+        for (slot, &(pos, note)) in shared.voice_playheads.iter().zip(scene.voices) {
+            slot.store(pos, Ordering::Relaxed);
+            held |= 1u128 << note;
+        }
+        shared.held_notes[0].store(held as u64, Ordering::Relaxed);
+        shared.held_notes[1].store((held >> 64) as u64, Ordering::Relaxed);
+        shared.active_voices.store(scene.voices.len(), Ordering::Relaxed);
+
+        let params = PvParams::from_defaults(scene.defaults);
+        let image = render(&params, &shared, scene);
+        let path = out_dir.join(scene.file);
+        write_png(&path, &image);
+        println!("wrote {}", path.display());
+    }
+}
+
+struct Canvas {
+    w: usize,
+    h: usize,
+    /// Premultiplied RGBA in gamma (sRGB) space, 0..1 — the same space egui's GL painter blends in.
+    px: Vec<[f32; 4]>,
+}
+
+struct Texture {
+    w: usize,
+    h: usize,
+    px: Vec<[f32; 4]>,
+}
+
+impl Texture {
+    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        // Bilinear, clamped.
+        let x = (u * self.w as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let y = (v * self.h as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let p = |x: usize, y: usize| self.px[y * self.w + x];
+        let mut out = [0.0; 4];
+        for (c, o) in out.iter_mut().enumerate() {
+            let top = p(x0, y0)[c] * (1.0 - fx) + p(x1, y0)[c] * fx;
+            let bot = p(x0, y1)[c] * (1.0 - fx) + p(x1, y1)[c] * fx;
+            *o = top * (1.0 - fy) + bot * fy;
+        }
+        out
+    }
+}
+
+fn to_f(c: Color32) -> [f32; 4] {
+    let [r, g, b, a] = c.to_array();
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0]
+}
+
+fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
+    let ctx = egui::Context::default();
+    apply_style(&ctx);
+    let null = NullContext;
+    let setter = ParamSetter::new(&null);
+    let mut state = EditorState {
+        octave: 4,
+        velocity: 0.8,
+        held_keys: Vec::new(),
+        mouse_note: None,
+    };
+    let mut textures: HashMap<TextureId, Texture> = HashMap::new();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
+
+    let mut primitives: Vec<ClippedPrimitive> = Vec::new();
+    // A few frames so layout (text sizes, right-aligned groups) settles.
+    for _ in 0..4 {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            focused: scene.focused,
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(PIXELS_PER_POINT);
+        if let Some(f) = scene.hovered_file {
+            raw.hovered_files.push(egui::HoveredFile {
+                path: Some(PathBuf::from(f)),
+                ..Default::default()
+            });
+        }
+        let output = ctx.run(raw, |ctx| draw(ctx, &setter, params, shared, &|| {}, &mut state));
+        for (id, delta) in output.textures_delta.set {
+            let (w, h, px): (usize, usize, Vec<[f32; 4]>) = match &delta.image {
+                ImageData::Color(img) => (img.size[0], img.size[1], img.pixels.iter().map(|&c| to_f(c)).collect()),
+                ImageData::Font(font) => (font.size[0], font.size[1], font.srgba_pixels(None).map(to_f).collect()),
+            };
+            match delta.pos {
+                None => {
+                    textures.insert(id, Texture { w, h, px });
+                }
+                Some([ox, oy]) => {
+                    let tex = textures.get_mut(&id).expect("partial update of unknown texture");
+                    for y in 0..h {
+                        for x in 0..w {
+                            tex.px[(oy + y) * tex.w + ox + x] = px[y * w + x];
+                        }
+                    }
+                }
+            }
+        }
+        primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+    }
+
+    let (w, h) = (
+        (WIDTH as f32 * PIXELS_PER_POINT) as usize,
+        (HEIGHT as f32 * PIXELS_PER_POINT) as usize,
+    );
+    let mut canvas = Canvas {
+        w,
+        h,
+        px: vec![to_f(BG); w * h],
+    };
+    for prim in &primitives {
+        let Primitive::Mesh(mesh) = &prim.primitive else {
+            continue;
+        };
+        let Some(tex) = textures.get(&mesh.texture_id) else {
+            continue;
+        };
+        let clip = prim.clip_rect;
+        let cx0 = (clip.min.x * PIXELS_PER_POINT).floor().max(0.0) as i64;
+        let cy0 = (clip.min.y * PIXELS_PER_POINT).floor().max(0.0) as i64;
+        let cx1 = ((clip.max.x * PIXELS_PER_POINT).ceil() as i64).min(w as i64);
+        let cy1 = ((clip.max.y * PIXELS_PER_POINT).ceil() as i64).min(h as i64);
+        for tri in mesh.indices.chunks_exact(3) {
+            let v = [
+                &mesh.vertices[tri[0] as usize],
+                &mesh.vertices[tri[1] as usize],
+                &mesh.vertices[tri[2] as usize],
+            ];
+            let p: [Pos2; 3] = std::array::from_fn(|i| {
+                Pos2::new(v[i].pos.x * PIXELS_PER_POINT, v[i].pos.y * PIXELS_PER_POINT)
+            });
+            let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let x0 = (p.iter().map(|q| q.x).fold(f32::MAX, f32::min).floor() as i64).max(cx0);
+            let x1 = (p.iter().map(|q| q.x).fold(f32::MIN, f32::max).ceil() as i64).min(cx1);
+            let y0 = (p.iter().map(|q| q.y).fold(f32::MAX, f32::min).floor() as i64).max(cy0);
+            let y1 = (p.iter().map(|q| q.y).fold(f32::MIN, f32::max).ceil() as i64).min(cy1);
+            let colors = [to_f(v[0].color), to_f(v[1].color), to_f(v[2].color)];
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let edge = |a: Pos2, b: Pos2| (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+                    let w0 = edge(p[1], p[2]) / area;
+                    let w1 = edge(p[2], p[0]) / area;
+                    let w2 = edge(p[0], p[1]) / area;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let u = w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x;
+                    let t = w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y;
+                    let texel = tex.sample(u, t);
+                    let dst = &mut canvas.px[y as usize * w + x as usize];
+                    let mut src = [0.0f32; 4];
+                    for c in 0..4 {
+                        src[c] = (w0 * colors[0][c] + w1 * colors[1][c] + w2 * colors[2][c]) * texel[c];
+                    }
+                    for c in 0..4 {
+                        dst[c] = src[c] + dst[c] * (1.0 - src[3]);
+                    }
+                }
+            }
+        }
+    }
+    canvas
+}
+
+fn write_png(path: &Path, canvas: &Canvas) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), canvas.w as u32, canvas.h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().unwrap();
+    let data: Vec<u8> = canvas
+        .px
+        .iter()
+        .flat_map(|p| [p[0], p[1], p[2]].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
+        .collect();
+    writer.write_image_data(&data).unwrap();
+}
