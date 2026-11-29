@@ -1,6 +1,6 @@
 [package]
 name = "pvsynth"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Real-time phase vocoder synthesizer: scrub, freeze and smear the phase of an audio sample"
 license = "ISC"

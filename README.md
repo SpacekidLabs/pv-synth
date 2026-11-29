@@ -24,7 +24,20 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 
 ## Installing
 
-There are no prebuilt binaries yet. You'll need [Rust](https://rustup.rs) (stable).
+### macOS installer
+
+Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/pv-synth/releases) and open it. It runs on Apple Silicon and Intel and installs only the plugins:
+
+- `/Library/Audio/Plug-Ins/VST3/PV Synth.vst3`
+- `/Library/Audio/Plug-Ins/CLAP/PV Synth.clap`
+
+The installer isn't signed by an Apple developer yet, so macOS will refuse to open it the first time. Right-click it and choose **Open**, or allow it in **System Settings → Privacy & Security**. After that, DAWs load the plugins without further warnings. Then rescan plugins in your DAW.
+
+To build the installer yourself: `scripts/make-pkg.sh` (output in `target/pkg/`).
+
+### From source
+
+You'll need [Rust](https://rustup.rs) (stable).
 
 ```bash
 git clone https://github.com/SpacekidLabs/PV_SYNTH.git
