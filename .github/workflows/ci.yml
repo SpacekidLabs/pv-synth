@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Pinned: newer Rust versions add warnings, and clippy runs with -D warnings. Raise it on purpose.
+      - uses: dtolnay/rust-toolchain@1.96.1
+        with:
+          components: clippy
+      # Caches ~/.cargo and target/.
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo xtask bundle pvsynth --release
