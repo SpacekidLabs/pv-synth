@@ -188,7 +188,7 @@ cp -R "target/bundled/PV Synth.vst3" ~/Library/Audio/Plug-Ins/VST3/
 cp -R "target/bundled/PV Synth.clap" ~/Library/Audio/Plug-Ins/CLAP/
 ```
 
-To build the universal installer: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` once, then `scripts/make-pkg.sh` (output in `target/pkg/`).
+To build the universal installer: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` once, then `scripts/make-pkg.sh` (output in `target/pkg/`). Run `python3 scripts/third-party-licenses.py` after changing dependencies.
 
 Windows and Linux builds from source are untested. The code is cross-platform, but nobody has tried them yet.
 
@@ -221,3 +221,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 - A. de Cheveigné & H. Kawahara, *YIN, a fundamental frequency estimator for speech and music* (2002)
 - A. Röbel & X. Rodet, *Efficient spectral envelope estimation and its application to pitch shifting and envelope preservation* (2005)
 - J. Laroche & M. Dolson, *Improved phase vocoder time-scale modification of audio* (1999)
+
+## License
+
+Copyright (C) 2026 PV Synth contributors. GPL-3.0-or-later (version 3 or, at your option, any later version), without any warranty. See [LICENSE](LICENSE). What PV Synth is built with is in [THIRD_PARTY.md](THIRD_PARTY.md), and the full licence texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Both texts are inside each plugin, in `Contents/Resources`, from 0.2.1 on.
