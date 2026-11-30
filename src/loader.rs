@@ -109,27 +109,83 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     })
 }
 
-/// Catmull-Rom resampling. Good enough for pre-processing material that is about to be
-/// spectrally smeared anyway, and avoids another dependency.
+/// Band-limited resampling with a Kaiser-windowed sinc, one filter row per output phase.
+/// Flat to about 20 kHz at 44.1 kHz, with everything past the lower Nyquist down by 80 dB or more.
 pub fn resample(input: &[f32], from_sr: f32, to_sr: f32) -> Vec<f32> {
-    if (from_sr - to_sr).abs() < 0.5 || input.len() < 4 {
+    /// Zero crossings on each side of the sinc.
+    const ZEROS: f64 = 64.0;
+    const KAISER_BETA: f64 = 9.0;
+    /// Puts the filter's transition band just below the lower of the two Nyquist rates.
+    const CUTOFF: f64 = 0.955;
+
+    if (from_sr - to_sr).abs() < 0.5 {
         return input.to_vec();
     }
-    let ratio = from_sr as f64 / to_sr as f64;
-    let out_len = ((input.len() as f64) / ratio).floor() as usize;
-    let at = |i: isize| -> f32 { input[i.clamp(0, input.len() as isize - 1) as usize] };
+    let (from, to) = (from_sr.round() as usize, to_sr.round() as usize);
+    let div = gcd(from, to);
+    let (step, phases) = (from / div, to / div);
+
+    let scale = (to as f64 / from as f64).min(1.0);
+    let half = ZEROS / scale;
+    let reach = half.ceil() as usize;
+    let taps = 2 * reach;
+    let cutoff = scale * CUTOFF;
+    let mut rows = Vec::with_capacity(phases * taps);
+    for phase in 0..phases {
+        let frac = phase as f64 / phases as f64;
+        let row = (0..taps).map(|i| {
+            // Distance from the output sample to this input sample.
+            let d = i as f64 - (reach as f64 - 1.0) - frac;
+            let w = (d / half).clamp(-1.0, 1.0);
+            let window = bessel_i0(KAISER_BETA * (1.0 - w * w).sqrt()) / bessel_i0(KAISER_BETA);
+            let x = std::f64::consts::PI * cutoff * d;
+            let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+            (cutoff * sinc * window) as f32
+        });
+        rows.extend(row);
+    }
+
+    let mut padded = vec![0.0f32; input.len() + taps + 1];
+    padded[reach..reach + input.len()].copy_from_slice(input);
+    let out_len = (input.len() * phases / step).max(1);
     (0..out_len)
         .map(|j| {
-            let pos = j as f64 * ratio;
-            let i = pos.floor() as isize;
-            let t = (pos - i as f64) as f32;
-            let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
-            p1 + 0.5
-                * t
-                * (p2 - p0
-                    + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+            let pos = j * step;
+            // In `padded`, input sample i sits at i + reach; the row starts reach - 1 before it.
+            let start = pos / phases + 1;
+            let row = &rows[pos % phases * taps..][..taps];
+            dot(&padded[start..start + taps], row)
         })
         .collect()
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+fn bessel_i0(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..60 {
+        term *= (x / (2.0 * k as f64)).powi(2);
+        sum += term;
+        if term < sum * 1e-12 {
+            break;
+        }
+    }
+    sum
+}
+
+/// Summed in lanes so the compiler can vectorise it.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.zip(cb) {
+        for i in 0..8 {
+            lanes[i] += x[i] * y[i];
+        }
+    }
+    lanes.iter().sum::<f32>() + rest
 }
 
 /// Min/max pairs of the mono mix, for drawing the waveform.
@@ -164,5 +220,41 @@ mod tests {
         assert!((out.len() as i64 - 48_000).abs() <= 1);
         let zc = out.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         assert!((zc as i64 - 1000).abs() <= 2);
+    }
+
+    fn sine(freq: f32, sr: f32) -> Vec<f32> {
+        (0..sr as usize)
+            .map(|i| (std::f64::consts::TAU * freq as f64 * i as f64 / sr as f64).sin() as f32)
+            .collect()
+    }
+
+    /// Level in dB re. a full-scale sine, away from the ends.
+    fn level_db(x: &[f32]) -> f32 {
+        let mid = &x[x.len() / 4..x.len() * 3 / 4];
+        10.0 * (2.0 * mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32).max(1e-20).log10()
+    }
+
+    #[test]
+    fn downsampling_does_not_alias() {
+        for (freq, from, to) in [(30_000.0, 96_000.0, 44_100.0), (25_000.0, 96_000.0, 48_000.0), (23_500.0, 48_000.0, 44_100.0)] {
+            let db = level_db(&resample(&sine(freq, from), from, to));
+            assert!(db < -80.0, "{freq} Hz at {from} -> {to}: {db} dB");
+        }
+    }
+
+    #[test]
+    fn resampling_keeps_audible_sines_exact() {
+        for (freq, from, to) in [
+            (440.0, 44_100.0, 48_000.0),
+            (15_000.0, 44_100.0, 48_000.0),
+            (15_000.0, 96_000.0, 44_100.0),
+            (18_000.0, 48_000.0, 96_000.0),
+            (19_000.0, 44_100.0, 192_000.0),
+        ] {
+            let out = resample(&sine(freq, from), from, to);
+            let diff: Vec<f32> = out.iter().zip(sine(freq, to)).map(|(a, b)| a - b).collect();
+            let db = level_db(&diff);
+            assert!(db < -70.0, "{freq} Hz at {from} -> {to}: error {db} dB");
+        }
     }
 }
