@@ -113,7 +113,7 @@ pub fn create(
         state,
         |ctx, _| apply_style(ctx),
         move |ctx, setter, st| {
-            draw(ctx, setter, &params, &shared, &|| executor.execute_background(Task::Reload), st)
+            draw(ctx, setter, &params, &shared, &|task| executor.execute_background(task), st)
         },
     )
 }
@@ -143,7 +143,7 @@ fn draw(
     setter: &ParamSetter,
     params: &PvParams,
     shared: &Shared,
-    load: &dyn Fn(),
+    load: &dyn Fn(Task),
     st: &mut EditorState,
 ) {
     // Free buffers the audio thread has finished with (cheap when empty).
@@ -151,7 +151,7 @@ fn draw(
         while g.pop().is_ok() {}
     }
 
-    handle_file_drop(ctx, params, shared, load);
+    handle_file_drop(ctx, shared, load);
     handle_typing(ctx, shared, st);
 
     egui::CentralPanel::default()
@@ -202,7 +202,7 @@ fn header(
     setter: &ParamSetter,
     params: &PvParams,
     shared: &Shared,
-    load: &dyn Fn(),
+    load: &dyn Fn(Task),
 ) {
     let loading = shared.loading.load(Ordering::Acquire);
     ui.horizontal(|ui| {
@@ -219,8 +219,7 @@ fn header(
                 .add_filter("Audio", &AUDIO_EXTENSIONS)
                 .pick_file()
             {
-                params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-                load();
+                load(Task::LoadFile(path));
             }
         }
         if loading {
@@ -236,7 +235,7 @@ fn header(
                 let n = sizes[1 - i];
                 if n != current {
                     params.sample.write().unwrap().fft_size = n;
-                    load();
+                    load(Task::Load);
                 }
             }
             ui.label(RichText::new("FFT").size(11.0).color(DIM));
@@ -867,17 +866,11 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
 // Drag-and-drop
 // ---------------------------------------------------------------------------------------------
 
-fn handle_file_drop(
-    ctx: &egui::Context,
-    params: &PvParams,
-    shared: &Shared,
-    load: &dyn Fn(),
-) {
+fn handle_file_drop(ctx: &egui::Context, shared: &Shared, load: &dyn Fn(Task)) {
     let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
     let Some(path) = dropped else { return };
     if is_audio_file(&path) {
-        params.sample.write().unwrap().path = Some(path.to_string_lossy().into());
-        load();
+        load(Task::LoadFile(path));
     } else {
         let mut info = shared.info.lock().unwrap();
         info.status = format!(

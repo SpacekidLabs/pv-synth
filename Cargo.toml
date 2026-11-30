@@ -31,7 +31,8 @@ realfft = "3.4"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "flac", "pcm", "aiff", "mp3", "ogg", "vorbis", "adpcm"] }
 rtrb = "0.3"
 atomic_float = "0.1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
+base64 = "0.22"
 rfd = "0.15"
 
 [dev-dependencies]

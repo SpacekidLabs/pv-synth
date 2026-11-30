@@ -251,7 +251,7 @@ fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
                 ..Default::default()
             });
         }
-        let output = ctx.run(raw, |ctx| draw(ctx, &setter, params, shared, &|| {}, &mut state));
+        let output = ctx.run(raw, |ctx| draw(ctx, &setter, params, shared, &|_| {}, &mut state));
         for (id, delta) in output.textures_delta.set {
             let (w, h, px): (usize, usize, Vec<[f32; 4]>) = match &delta.image {
                 ImageData::Color(img) => (img.size[0], img.size[1], img.pixels.iter().map(|&c| to_f(c)).collect()),

@@ -13,17 +13,19 @@
 
 pub mod analysis;
 pub mod editor;
+pub mod embed;
 pub mod engine;
 pub mod loader;
 pub mod stft;
 
 use analysis::Analysis;
 use atomic_float::AtomicF32;
+use embed::EmbeddedAudio;
 use engine::{Engine, EnvParams, HopParams, MAX_VOICES};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -49,8 +51,12 @@ fn is_audio_file(path: &std::path::Path) -> bool {
 /// What the user loaded; saved with the project so the sample comes back on reload.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SampleSettings {
+    /// Where the sample came from. Only its name matters once `audio` is there.
     pub path: Option<String>,
     pub fft_size: usize,
+    /// The sample itself. Projects saved by version 0.2 and earlier have only the path.
+    #[serde(default)]
+    pub audio: Option<EmbeddedAudio>,
 }
 
 impl Default for SampleSettings {
@@ -58,6 +64,7 @@ impl Default for SampleSettings {
         Self {
             path: None,
             fft_size: 2048,
+            audio: None,
         }
     }
 }
@@ -253,8 +260,10 @@ pub struct Shared {
     /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
     gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
-    /// (path, fft size, sample rate) of what's loaded, to skip redundant reloads.
-    loaded_key: Mutex<Option<(String, usize, u32)>>,
+    /// (audio, fft size, sample rate) of what's loaded, to skip redundant reloads.
+    loaded_key: Mutex<Option<(EmbeddedAudio, usize, u32)>>,
+    /// Held while loading: the host and the user may both ask at once.
+    load_lock: Mutex<()>,
     to_audio: Mutex<rtrb::Producer<Box<Analysis>>>,
     garbage: Mutex<rtrb::Consumer<Box<Analysis>>>,
 }
@@ -287,11 +296,11 @@ impl Shared {
 }
 
 pub enum Task {
-    /// Load the sample described by `PvParams::sample` at the current host rate, unless it's
-    /// already there (the host re-initialises plugins often).
+    /// Load the sample saved in `PvParams::sample` at the current host rate, unless it's already
+    /// there (the host re-initialises plugins often).
     Load,
-    /// Load it again even if nothing looks changed: the user asked, and the file may be new.
-    Reload,
+    /// Replace the sample with a file the user picked. If it can't be loaded, the old one stays.
+    LoadFile(PathBuf),
 }
 
 pub struct PvSynth {
@@ -333,6 +342,7 @@ impl Default for PvSynth {
                     ..Default::default()
                 }),
                 loaded_key: Mutex::new(None),
+                load_lock: Mutex::new(()),
                 to_audio: Mutex::new(to_audio),
                 garbage: Mutex::new(garbage),
             }),
@@ -347,36 +357,55 @@ impl Default for PvSynth {
     }
 }
 
-/// Decode, resample and analyse the configured sample, then hand it to the audio thread.
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// Decode, resample and analyse `file`, or the saved sample if there is none, then hand it to the
+/// audio thread. The saved sample changes only when that worked.
 /// Runs on a background thread (or synchronously from `initialize()` when restoring a project).
-fn run_load(shared: &Shared, params: &PvParams, force: bool) {
+fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
     // Free whatever the audio thread has handed back.
     if let Ok(mut g) = shared.garbage.lock() {
         while g.pop().is_ok() {}
     }
 
+    let _busy = shared.load_lock.lock().unwrap();
     let settings = params.sample.read().map(|s| s.clone()).unwrap_or_default();
-    let Some(path) = settings.path.clone() else {
-        return;
-    };
     let host_sr = shared.host_sample_rate.load(Ordering::Relaxed);
-    let key = (path.clone(), settings.fft_size, host_sr as u32);
-    if !force && shared.loaded_key.lock().unwrap().as_ref() == Some(&key) {
-        return;
+    let key = |audio: EmbeddedAudio| (audio, settings.fft_size, host_sr as u32);
+    let saved = settings.path.as_ref().map(PathBuf::from);
+    if file.is_none() {
+        match &settings.audio {
+            Some(audio) => {
+                if shared.loaded_key.lock().unwrap().as_ref() == Some(&key(audio.clone())) {
+                    return;
+                }
+            }
+            None if saved.is_none() => return,
+            None => {}
+        }
     }
+    let source = file.map(Path::to_path_buf).or_else(|| saved.clone()).unwrap_or_default();
+    let name = file_name(&source);
 
     shared.loading.store(true, Ordering::Release);
-    let name = PathBuf::from(&path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.clone());
     {
         let mut info = shared.info.lock().unwrap();
         info.status = format!("Analysing {name}…");
         info.error = false;
     }
 
-    let result = loader::decode_file(PathBuf::from(&path).as_path()).map(|decoded| {
+    let result = match (&settings.audio, file) {
+        (Some(audio), None) => audio.decode().map(|decoded| (audio.clone(), decoded)),
+        (_, Some(path)) => EmbeddedAudio::from_file(path),
+        (None, None) if !source.exists() => Err(format!(
+            "the file is missing from {}. Load the sample again to save it in the project.",
+            source.parent().unwrap_or(&source).display()
+        )),
+        (None, None) => EmbeddedAudio::from_file(&source),
+    };
+    let result = result.map(|(audio, decoded)| {
         let channels: Vec<Vec<f32>> = decoded
             .channels
             .iter()
@@ -384,11 +413,11 @@ fn run_load(shared: &Shared, params: &PvParams, force: bool) {
             .collect();
         let analysis = Analysis::compute(&channels, settings.fft_size, host_sr);
         let overview = loader::overview(&channels, OVERVIEW_BUCKETS);
-        (decoded, channels[0].len(), analysis, overview)
+        (audio, decoded, channels[0].len(), analysis, overview)
     });
 
     match result {
-        Ok((decoded, len, analysis, overview)) => {
+        Ok((audio, decoded, len, analysis, overview)) => {
             let denom = (analysis.num_frames - 1).max(1) as f32;
             let onsets = analysis
                 .onset
@@ -429,7 +458,14 @@ fn run_load(shared: &Shared, params: &PvParams, force: bool) {
                 info.overview = overview;
                 info.duration_secs = len as f32 / host_sr;
                 info.onsets = onsets;
-                *shared.loaded_key.lock().unwrap() = Some(key);
+                *shared.loaded_key.lock().unwrap() = Some(key(audio.clone()));
+                // Leave the settings alone if the host restored a project meanwhile; its own load
+                // comes next.
+                let mut sample = params.sample.write().unwrap();
+                if sample.path == settings.path && sample.audio == settings.audio {
+                    sample.path = Some(source.to_string_lossy().into());
+                    sample.audio = Some(audio);
+                }
             } else {
                 info.status = "Audio engine busy (is the plugin processing?) — try again".into();
                 info.error = true;
@@ -437,7 +473,12 @@ fn run_load(shared: &Shared, params: &PvParams, force: bool) {
         }
         Err(e) => {
             let mut info = shared.info.lock().unwrap();
-            info.status = format!("{name}: {e}");
+            let kept = if file.is_some() && !info.overview.is_empty() {
+                ". The old sample stays."
+            } else {
+                ""
+            };
+            info.status = format!("{name}: {e}{kept}");
             info.error = true;
         }
     }
@@ -478,8 +519,8 @@ impl Plugin for PvSynth {
         let shared = self.shared.clone();
         let params = self.params.clone();
         Box::new(move |task| match task {
-            Task::Load => run_load(&shared, &params, false),
-            Task::Reload => run_load(&shared, &params, true),
+            Task::Load => run_load(&shared, &params, None),
+            Task::LoadFile(path) => run_load(&shared, &params, Some(&path)),
         })
     }
 
@@ -712,10 +753,6 @@ mod tests {
             wav.extend(data);
             std::fs::write(&self.0, wav).unwrap();
         }
-
-        fn path(&self) -> String {
-            self.0.to_string_lossy().into()
-        }
     }
 
     impl Drop for TempWav {
@@ -731,21 +768,98 @@ mod tests {
         k as f32 * a.sample_rate / a.fft_size as f32
     }
 
+    fn next_hz(plugin: &mut PvSynth) -> Option<f32> {
+        plugin.from_loader.pop().ok().map(|a| loudest_hz(&a))
+    }
+
+    /// Runs a load task and returns the loudest frequency of what reached the audio thread.
+    fn load(plugin: &mut PvSynth, file: Option<&Path>) -> Option<f32> {
+        run_load(&plugin.shared.clone(), &plugin.params.clone(), file);
+        next_hz(plugin)
+    }
+
+    fn near(got: Option<f32>, hz: f32) -> bool {
+        got.is_some_and(|got| (got - hz).abs() < 30.0)
+    }
+
+    /// What the host would do with the project: save the plugin's state and open it in a new one.
+    fn reopened(plugin: &PvSynth) -> PvSynth {
+        let state = plugin.params.serialize_fields();
+        let other = PvSynth::default();
+        other.params.deserialize_fields(&state);
+        other
+    }
+
     #[test]
     fn loading_an_edited_file_again_plays_the_new_audio() {
         let mut plugin = PvSynth::default();
-        let (shared, params) = (plugin.shared.clone(), plugin.params.clone());
         let wav = TempWav::new("edited", 1_000.0);
-        params.sample.write().unwrap().path = Some(wav.path());
-        run_load(&shared, &params, true);
-        assert!((loudest_hz(&plugin.from_loader.pop().unwrap()) - 1_000.0).abs() < 30.0);
+        assert!(near(load(&mut plugin, Some(&wav.0)), 1_000.0));
 
         wav.write(3_000.0);
         // The host re-initialising changes nothing…
-        run_load(&shared, &params, false);
-        assert!(plugin.from_loader.pop().is_err());
+        assert_eq!(load(&mut plugin, None), None);
         // …but the user loading the file again does.
-        run_load(&shared, &params, true);
-        assert!((loudest_hz(&plugin.from_loader.pop().unwrap()) - 3_000.0).abs() < 30.0);
+        assert!(near(load(&mut plugin, Some(&wav.0)), 3_000.0));
+    }
+
+    #[test]
+    fn a_project_reopens_after_the_file_is_deleted() {
+        let mut plugin = PvSynth::default();
+        let wav = TempWav::new("deleted", 1_000.0);
+        load(&mut plugin, Some(&wav.0));
+        drop(wav);
+        let mut other = reopened(&plugin);
+        assert!(near(load(&mut other, None), 1_000.0));
+        assert!(!other.shared.info.lock().unwrap().error);
+        // Also at another sample rate and FFT size.
+        other.shared.host_sample_rate.store(44_100.0, Ordering::Relaxed);
+        other.params.sample.write().unwrap().fft_size = 4096;
+        assert!(near(load(&mut other, None), 1_000.0));
+        let name = other.shared.info.lock().unwrap().status.clone();
+        assert!(name.starts_with("pvsynth-deleted"), "{name}");
+    }
+
+    #[test]
+    fn a_broken_file_leaves_the_saved_sample_alone() {
+        let mut plugin = PvSynth::default();
+        let wav = TempWav::new("good", 1_000.0);
+        load(&mut plugin, Some(&wav.0));
+        let before = plugin.params.serialize_fields();
+
+        let broken = TempWav::new("broken", 1_000.0);
+        std::fs::write(&broken.0, b"RIFF, or so it says").unwrap();
+        assert_eq!(load(&mut plugin, Some(&broken.0)), None);
+        assert!(plugin.shared.info.lock().unwrap().error);
+        assert_eq!(plugin.params.serialize_fields(), before);
+        assert_eq!(load(&mut plugin, Some(Path::new("/no/such/file.flac"))), None);
+        assert_eq!(plugin.params.serialize_fields(), before);
+        assert!(near(load(&mut reopened(&plugin), None), 1_000.0));
+    }
+
+    #[test]
+    fn a_project_with_only_a_path_loads_and_then_embeds() {
+        let wav = TempWav::new("old-project", 1_000.0);
+        let path = serde_json_string(&wav.0.to_string_lossy());
+        let state = [("sample".to_string(), format!(r#"{{"path":{path},"fft_size":4096}}"#))].into();
+        let mut plugin = PvSynth::default();
+        plugin.params.deserialize_fields(&state);
+        assert_eq!(plugin.params.sample.read().unwrap().fft_size, 4096);
+        assert!(near(load(&mut plugin, None), 1_000.0));
+        // The next save has the audio.
+        drop(wav);
+        assert!(near(load(&mut reopened(&plugin), None), 1_000.0));
+
+        // With the file gone before it was ever embedded, say so and keep the path.
+        let mut plugin = PvSynth::default();
+        plugin.params.deserialize_fields(&state);
+        assert_eq!(load(&mut plugin, None), None);
+        let info = plugin.shared.info.lock().unwrap();
+        assert!(info.error && info.status.contains("missing"), "{}", info.status);
+        assert!(plugin.params.sample.read().unwrap().path.is_some());
+    }
+
+    fn serde_json_string(s: &str) -> String {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
     }
 }

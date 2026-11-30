@@ -2,12 +2,13 @@
 
 use crate::analysis::{MAX_CHANNELS, MAX_SECONDS};
 use std::fs::File;
+use std::io::Cursor;
 use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
@@ -22,11 +23,19 @@ pub struct Decoded {
 /// Decode any format symphonia knows (WAV, FLAC, AIFF, MP3, Ogg Vorbis) to f32.
 pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     let file = File::open(path).map_err(|e| format!("Can't open file: {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    decode(Box::new(file), ext)
+}
+
+/// Decode the contents of an audio file.
+pub fn decode_bytes(bytes: Vec<u8>, ext: &str) -> Result<Decoded, String> {
+    decode(Box::new(Cursor::new(bytes)), ext)
+}
+
+fn decode(source: Box<dyn MediaSource>, ext: &str) -> Result<Decoded, String> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
+    hint.with_extension(ext);
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .map_err(|e| format!("Unsupported or corrupt audio file: {e}"))?;

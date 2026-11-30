@@ -47,7 +47,7 @@ The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welco
 
 ## Playing it
 
-1. **Load a sample.** Drop a file onto the window or click **Load sample…**. The path is saved with your project and reloads automatically.
+1. **Load a sample.** Drop a file onto the window or click **Load sample…**. The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
 2. **Pick a mode.**
    - **NOTES** (default): MIDI notes and the computer keyboard start voices, transposed relative to **Root**.
    - **DRONE**: one voice plays continuously at the original pitch.
@@ -124,6 +124,7 @@ src/
   analysis.rs      offline STFT, phase gradients, onset detection
   stft.rs          window, FFT wrapper, phase wrapping
   loader.rs        audio decoding (symphonia) and resampling
+  embed.rs         lossless storage of the sample in the project
   editor.rs        egui editor: waveform, knobs, piano, computer keyboard, drag and drop
   editor/screenshots.rs  offscreen renderer that produces the README screenshots
   main.rs          optional standalone app
@@ -178,6 +179,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 ## Limitations
 
 - Samples are capped at 180 s. The spectral tables are about 3 × frames × bins × channels floats, so a long stereo file at FFT 4096 can use a few hundred MB.
+- The sample is stored in the project: about 25 MB for 3 minutes of 16-bit stereo, less for MP3 and OGG, more for 24-bit and float files.
 - Mono or stereo only. Files with more channels are folded down to stereo.
 - Aftertouch and the mod wheel aren't mapped yet.
 - No Audio Unit (so no Logic Pro or GarageBand), and no Windows or Linux release.
