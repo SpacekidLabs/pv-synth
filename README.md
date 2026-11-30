@@ -14,6 +14,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Transient preservation.** Onsets found in the sample re-align the phases across frequency, so attacks stay sharp instead of smearing.
 - **Noise and smear controls.** Quiet bins can get random phase for natural-sounding air (Noise). Smear blends from a coherent phase vocoder to fully diffuse spectral wash.
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting that preserves timbre. Includes attack/release, pitch bend and retrigger-at-position.
+- **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
 - **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
@@ -87,6 +88,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **Voice** | Attack / Release | Note fade-in and fade-out |
 | | Root | The note that plays the sample at its original pitch |
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
+| | Fine | Fine tuning in cents, for notes and the drone. When a sample has a clear pitch, a suggestion appears next to it: click to set Root and Fine |
 | | Bend | Pitch-bend range in semitones, for notes and the drone |
 | | Gain | Output level |
 | **Header** | Mode | NOTES or DRONE |
@@ -126,6 +128,8 @@ src/
   lib.rs           plugin definition, parameters, MIDI and editor note handling, sample loading
   engine.rs        real-time voices: playhead, phase accumulation, pitch shift, overlap-add
   analysis.rs      offline STFT, phase gradients, onset detection
+  pitch.rs         guesses a sample's root note
+  tuning.rs        MTS-ESP client
   stft.rs          window, FFT wrapper, phase wrapping
   loader.rs        audio decoding (symphonia) and resampling
   embed.rs         lossless storage of the sample in the project
@@ -134,6 +138,7 @@ src/
   main.rs          optional standalone app
 vendor/egui-baseview/    egui-baseview with a small patch (see below)
 tests/                   loads a WAV and plays it in both modes
+vendor/mts-esp/          ODDSound's MTS-ESP client
 xtask/                   nih-plug bundler
 ```
 
@@ -148,7 +153,7 @@ It's wired in with a `[patch]` entry in `Cargo.toml`.
 
 ## Build from source
 
-You'll need [Rust](https://rustup.rs) (stable).
+You'll need [Rust](https://rustup.rs) (stable) and a C++ compiler (Xcode Command Line Tools on macOS).
 
 ```bash
 git clone https://github.com/SpacekidLabs/pv-synth.git
@@ -192,4 +197,6 @@ The README screenshots are rendered offscreen from the real editor code with a s
 
 - Cameron Thomas, *It's Just a Phase – Exploring Synthesis With the Phase Vocoder* (ADC 2025)
 - [nih-plug](https://github.com/robbert-vdh/nih-plug) · [egui](https://github.com/emilk/egui) · [egui-baseview](https://github.com/BillyDM/egui-baseview) · [realfft](https://github.com/HEnquist/realfft) · [symphonia](https://github.com/pdeljanov/Symphonia)
+- [MTS-ESP](https://github.com/ODDSound/MTS-ESP) client by ODDSound (licence in `vendor/mts-esp/`)
+- A. de Cheveigné & H. Kawahara, *YIN, a fundamental frequency estimator for speech and music* (2002)
 - J. Laroche & M. Dolson, *Improved phase vocoder time-scale modification of audio* (1999)

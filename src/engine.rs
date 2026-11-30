@@ -7,6 +7,7 @@
 
 use crate::analysis::Analysis;
 use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
+use crate::tuning::{self, TuningSource};
 use crate::LoopMode;
 use realfft::num_complex::Complex32;
 use realfft::RealFftPlanner;
@@ -33,6 +34,8 @@ pub struct HopParams {
     pub incoherence: f32,
     /// Drone pitch in semitones from the sample's own.
     pub drone_pitch: f32,
+    /// Cents, for notes and the drone.
+    pub fine: f32,
     /// The part of the sample that plays, 0..1. Swapped ends are fine.
     pub loop_start: f32,
     pub loop_end: f32,
@@ -48,6 +51,7 @@ impl Default for HopParams {
             noise_threshold: 0.0,
             incoherence: 0.0,
             drone_pitch: 0.0,
+            fine: 0.0,
             loop_start: 0.0,
             loop_end: 1.0,
             loop_mode: LoopMode::Loop,
@@ -174,6 +178,8 @@ struct Voice {
     env: f32,
     /// Pitch ratio from the note (pitch bend is applied on top, live).
     ratio: f32,
+    /// Further ratio from the MTS-ESP master, kept up to date while the voice sounds.
+    tune: f32,
     /// Follow the engine's free-running master playhead instead of owning one.
     follow_master: bool,
     head: Head,
@@ -201,6 +207,7 @@ impl Voice {
             velocity: 1.0,
             env: 0.0,
             ratio: 1.0,
+            tune: 1.0,
             follow_master: false,
             head: Head::default(),
             ending: None,
@@ -265,6 +272,8 @@ pub struct Engine {
     master: Head,
     master_counter: usize,
     drone_on: bool,
+    /// Where notes get their tuning; equal temperament without a connected master.
+    tuning: Option<Box<dyn TuningSource>>,
     /// Pitch-bend ratio applied to every voice.
     bend_ratio: f32,
     /// Fading remains of voices that were cut off, as a ring read at `tail_pos`.
@@ -320,6 +329,7 @@ impl Engine {
             master: Head::at(0.0),
             master_counter: 0,
             drone_on: false,
+            tuning: None,
             bend_ratio: 1.0,
             tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
             tail_pos: 0,
@@ -403,6 +413,30 @@ impl Engine {
         }
     }
 
+    /// Call off the audio thread.
+    pub fn set_tuning(&mut self, source: Box<dyn TuningSource>) {
+        self.tuning = Some(source);
+    }
+
+    pub fn has_tuning(&self) -> bool {
+        self.tuning.is_some()
+    }
+
+    /// Call once per block, before its notes: sounding notes, release tails included, follow the
+    /// master. Returns whether there is one.
+    pub fn refresh_tuning(&mut self) -> bool {
+        let connected = self.tuning.as_mut().is_some_and(|t| t.connected());
+        for v in self.voices.iter_mut().filter(|v| v.active && v.note != DRONE_NOTE) {
+            v.tune = match &mut self.tuning {
+                Some(t) if connected => {
+                    tuning::retuning(t.frequency(v.note, mts_channel(v.channel)), v.note)
+                }
+                _ => 1.0,
+            };
+        }
+        connected
+    }
+
     pub fn set_pitch_bend(&mut self, semitones: f32) {
         self.bend_ratio = 2f32.powf(semitones / 12.0);
     }
@@ -419,7 +453,7 @@ impl Engine {
             // A one-shot drone stays silent after its end until it's scrubbed or switched on again.
             (true, None) if self.master.done && p.loop_mode == LoopMode::OneShot && !switched_on => {}
             (true, None) => {
-                self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, None, p);
+                self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, 1.0, None, p);
             }
             (false, Some(i)) => self.voices[i].releasing = true,
             // Re-open a drone that was fading out.
@@ -430,6 +464,7 @@ impl Engine {
 
     /// Start a voice. `start` = Some(position 0..1) gives the voice its own playhead starting
     /// there (retrigger); None makes it follow the free-running master playhead.
+    /// Notes the MTS-ESP master doesn't map are ignored.
     #[allow(clippy::too_many_arguments)]
     pub fn note_on(
         &mut self,
@@ -441,9 +476,20 @@ impl Engine {
         start: Option<f32>,
         p: &HopParams,
     ) {
-        if self.analysis.is_some() {
-            self.start_voice(note, channel, voice_id, velocity, ratio, start, p);
+        if self.analysis.is_none() || note > 127 {
+            return;
         }
+        let mut tune = 1.0;
+        if let Some(t) = &mut self.tuning {
+            let mts = mts_channel(channel);
+            if t.connected() {
+                if t.should_filter(note, mts) {
+                    return;
+                }
+                tune = tuning::retuning(t.frequency(note, mts), note);
+            }
+        }
+        self.start_voice(note, channel, voice_id, velocity, ratio, tune, start, p);
     }
 
     pub fn note_off(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
@@ -524,6 +570,7 @@ impl Engine {
         voice_id: Option<i32>,
         velocity: f32,
         ratio: f32,
+        tune: f32,
         start: Option<f32>,
         p: &HopParams,
     ) {
@@ -571,6 +618,7 @@ impl Engine {
         v.velocity = velocity;
         v.env = 0.0;
         v.ratio = ratio;
+        v.tune = tune;
         v.follow_master = start.is_none();
         v.head = match start {
             Some(s) => {
@@ -667,9 +715,9 @@ impl Engine {
         let own = if v.note == DRONE_NOTE {
             2f32.powf(p.drone_pitch / 12.0)
         } else {
-            v.ratio
+            v.ratio * v.tune
         };
-        let ratio = own * self.bend_ratio;
+        let ratio = own * self.bend_ratio * 2f32.powf(p.fine / 1200.0);
 
         // --- 1. Playhead ---------------------------------------------------------------
         if v.ending.is_none() && v.head.done {
@@ -863,6 +911,11 @@ fn is_peak(mag: &[f32], k: usize) -> bool {
     let left = k == 0 || mag[k] > mag[k - 1];
     let right = k + 1 >= mag.len() || mag[k] >= mag[k + 1];
     left && right
+}
+
+/// The editor's notes come on a channel of their own, which MTS-ESP doesn't know.
+fn mts_channel(channel: u8) -> i8 {
+    if channel < 16 { channel as i8 } else { tuning::NO_CHANNEL }
 }
 
 fn matches(v: &Voice, note: u8, channel: u8, voice_id: Option<i32>) -> bool {
@@ -1106,6 +1159,94 @@ mod tests {
         let out: Vec<f32> = (0..20_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
         assert!(rms(&out) > 0.3);
         assert!(e.position() < 0.5);
+    }
+
+    /// A master that can be switched on, retuned and that leaves note 61 unmapped.
+    #[derive(Clone, Default)]
+    struct TestMaster(std::sync::Arc<std::sync::Mutex<Option<f64>>>);
+
+    impl TuningSource for TestMaster {
+        fn frequency(&mut self, note: u8, channel: i8) -> f64 {
+            let cents = self.0.lock().unwrap().unwrap_or(0.0) + if channel == 3 { 50.0 } else { 0.0 };
+            440.0 * 2f64.powf((note as f64 - 69.0 + cents / 100.0) / 12.0)
+        }
+        fn should_filter(&mut self, note: u8, _: i8) -> bool {
+            self.connected() && note == 61
+        }
+        fn connected(&mut self) -> bool {
+            self.0.lock().unwrap().is_some()
+        }
+    }
+
+    #[test]
+    fn notes_follow_the_tuning_master() {
+        let sr = 48_000.0;
+        // A sample at C4 with Root C4, so notes should sound at exactly the master's frequency.
+        let c4 = 440.0 * 2f32.powf(-9.0 / 12.0);
+        let mut e = engine_with(sine(c4, sr, 48_000), 4096, sr);
+        let master = TestMaster::default();
+        e.set_tuning(Box::new(master.clone()));
+        let p = params(1.0, true);
+        let play = |e: &mut Engine, note: u8, channel: u8| {
+            e.note_on(note, channel, None, 1.0, 2f32.powf((note as f32 - 60.0) / 12.0), Some(0.5), &p)
+        };
+        let hz = |e: &mut Engine| {
+            let out: Vec<f32> = (0..52_000)
+                .map(|i| {
+                    if i % 512 == 0 {
+                        e.refresh_tuning();
+                    }
+                    e.next_frame(&p, &EnvParams::INSTANT)[0]
+                })
+                .collect();
+            zc_freq(&out[4_000..], sr)
+        };
+        let equal = |note: f32| 440.0 * 2f32.powf((note - 69.0) / 12.0);
+        let near = |got: f32, note: f32| assert!((got - equal(note)).abs() < 1.6, "{got}, wanted {}", equal(note));
+
+        assert!(!e.refresh_tuning());
+        play(&mut e, 64, 0);
+        near(hz(&mut e), 64.0);
+        // The held note follows the master as it connects, retunes and leaves.
+        for cents in [Some(-40.0), Some(35.0), None] {
+            *master.0.lock().unwrap() = cents;
+            near(hz(&mut e), 64.0 + cents.unwrap_or(0.0) as f32 / 100.0);
+        }
+        e.all_notes_off();
+        hz(&mut e);
+
+        // Unmapped notes are ignored, and channels can differ.
+        *master.0.lock().unwrap() = Some(0.0);
+        assert!(e.refresh_tuning());
+        play(&mut e, 61, 0);
+        assert_eq!(e.active_voices(), 0);
+        play(&mut e, 64, 3);
+        near(hz(&mut e), 64.5);
+        e.all_notes_off();
+        hz(&mut e);
+        // The editor's keyboard too, with no channel.
+        play(&mut e, 64, 16);
+        near(hz(&mut e), 64.0);
+    }
+
+    #[test]
+    fn fine_tune_moves_notes_and_drone() {
+        let sr = 48_000.0;
+        for fine in [-100.0, 50.0] {
+            for drone in [true, false] {
+                let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+                let mut p = params(1.0, true);
+                p.fine = fine;
+                if drone {
+                    e.set_drone(true, &p);
+                } else {
+                    e.note_on(60, 0, None, 1.0, 1.0, Some(0.2), &p);
+                }
+                let out: Vec<f32> = (0..52_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+                let hz = zc_freq(&out[4_000..], sr);
+                assert!((hz - 440.0 * 2f32.powf(fine / 1200.0)).abs() < 1.6, "{fine}: {hz}");
+            }
+        }
     }
 
     #[test]

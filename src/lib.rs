@@ -16,7 +16,9 @@ pub mod editor;
 pub mod embed;
 pub mod engine;
 pub mod loader;
+pub mod pitch;
 pub mod stft;
+pub mod tuning;
 
 use analysis::Analysis;
 use atomic_float::AtomicF32;
@@ -122,6 +124,8 @@ pub struct PvParams {
     pub loop_end: FloatParam,
     #[id = "loop_mode"]
     pub loop_mode: EnumParam<LoopMode>,
+    #[id = "fine"]
+    pub fine: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -184,6 +188,7 @@ pub(crate) struct ParamDefaults {
     pub loop_start: f32,
     pub loop_end: f32,
     pub loop_mode: LoopMode,
+    pub fine_cents: f32,
 }
 
 impl Default for ParamDefaults {
@@ -206,6 +211,7 @@ impl Default for ParamDefaults {
             loop_start: 0.0,
             loop_end: 1.0,
             loop_mode: LoopMode::Loop,
+            fine_cents: 0.0,
         }
     }
 }
@@ -286,6 +292,14 @@ impl PvParams {
             loop_start: position_param("Loop Start", d.loop_start),
             loop_end: position_param("Loop End", d.loop_end),
             loop_mode: EnumParam::new("Loop Mode", d.loop_mode),
+            fine: FloatParam::new(
+                "Fine Tune",
+                d.fine_cents,
+                FloatRange::Linear { min: -100.0, max: 100.0 },
+            )
+            .with_step_size(0.1)
+            .with_unit(" ct")
+            .with_value_to_string(Arc::new(|v| format!("{v:+.1}"))),
         }
     }
 }
@@ -299,6 +313,8 @@ pub struct SampleInfo {
     pub duration_secs: f32,
     /// (normalised position, strength) of each detected onset.
     pub onsets: Vec<(f32, f32)>,
+    /// The sample's pitch as a fractional MIDI note, if it seems to have one.
+    pub pitch: Option<f32>,
 }
 
 /// State shared between the GUI, background loader and audio thread.
@@ -311,6 +327,8 @@ pub struct Shared {
     /// Notes held right now (bit n = MIDI note n, split over two words), from any source.
     pub held_notes: [AtomicU64; 2],
     pub active_voices: AtomicUsize,
+    /// Notes are tuned by an MTS-ESP master.
+    pub mts_connected: AtomicBool,
     /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
     gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
@@ -390,6 +408,7 @@ impl Default for PvSynth {
                 loading: AtomicBool::new(false),
                 held_notes: [AtomicU64::new(0), AtomicU64::new(0)],
                 active_voices: AtomicUsize::new(0),
+                mts_connected: AtomicBool::new(false),
                 gui_notes: Mutex::new(gui_notes),
                 info: Mutex::new(SampleInfo {
                     status: "No sample loaded".into(),
@@ -467,11 +486,12 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
             .collect();
         let analysis = Analysis::compute(&channels, settings.fft_size, host_sr);
         let overview = loader::overview(&channels, OVERVIEW_BUCKETS);
-        (audio, decoded, channels[0].len(), analysis, overview)
+        let pitch = pitch::detect(&channels, &analysis);
+        (audio, decoded, channels[0].len(), analysis, overview, pitch)
     });
 
     match result {
-        Ok((audio, decoded, len, analysis, overview)) => {
+        Ok((audio, decoded, len, analysis, overview, pitch)) => {
             let denom = (analysis.num_frames - 1).max(1) as f32;
             let onsets = analysis
                 .onset
@@ -512,6 +532,7 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
                 info.overview = overview;
                 info.duration_secs = len as f32 / host_sr;
                 info.onsets = onsets;
+                info.pitch = pitch;
                 *shared.loaded_key.lock().unwrap() = Some(key(audio.clone()));
                 // Leave the settings alone if the host restored a project meanwhile; its own load
                 // comes next.
@@ -592,6 +613,11 @@ impl Plugin for PvSynth {
             .host_sample_rate
             .store(buffer_config.sample_rate, Ordering::Relaxed);
         self.sample_rate = buffer_config.sample_rate;
+        if !self.engine.has_tuning() {
+            if let Some(client) = tuning::MtsClient::new() {
+                self.engine.set_tuning(Box::new(client));
+            }
+        }
         // Restoring a project (or a sample-rate change): load synchronously so offline bounces
         // have the sample from the very first block. `run_load` skips work if nothing changed.
         context.execute(Task::Load);
@@ -636,6 +662,7 @@ impl Plugin for PvSynth {
             noise_threshold: self.params.noise_threshold.value(),
             incoherence: self.params.incoherence.value(),
             drone_pitch: self.params.drone_pitch.value(),
+            fine: self.params.fine.value(),
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),
@@ -652,6 +679,8 @@ impl Plugin for PvSynth {
             // Leaving Notes mode releases anything still held.
             self.engine.all_notes_off();
         }
+        let mts = self.engine.refresh_tuning();
+        self.shared.mts_connected.store(mts, Ordering::Relaxed);
         let bend_range = self.params.bend_range.value() as f32;
         self.engine.set_pitch_bend(self.bend * bend_range);
         let root = self.params.root_note.value() as f32;
@@ -859,6 +888,18 @@ mod tests {
         assert_eq!(load(&mut plugin, None), None);
         // …but the user loading the file again does.
         assert!(near(load(&mut plugin, Some(&wav.0)), 3_000.0));
+    }
+
+    #[test]
+    fn a_pitched_sample_suggests_its_root_and_changes_nothing() {
+        let mut plugin = PvSynth::default();
+        let wav = TempWav::new("pitched", 233.6);
+        load(&mut plugin, Some(&wav.0));
+        // A#3 is 233.08 Hz; this is 3.8 cents sharp.
+        let pitch = plugin.shared.info.lock().unwrap().pitch.unwrap();
+        assert!((pitch - 58.04).abs() < 0.02, "{pitch}");
+        assert_eq!(plugin.params.root_note.value(), 60);
+        assert_eq!(plugin.params.fine.value(), 0.0);
     }
 
     #[test]

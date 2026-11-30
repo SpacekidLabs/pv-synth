@@ -112,6 +112,7 @@ fn render_readme_screenshots() {
             .filter(|(_, s)| **s > 0.0)
             .map(|(m, s)| (m as f32 / denom, *s))
             .collect(),
+        pitch: Some(57.12),
     };
 
     let scenes = [
@@ -172,6 +173,7 @@ fn render_readme_screenshots() {
             overview: info.overview.clone(),
             duration_secs: info.duration_secs,
             onsets: info.onsets.clone(),
+            pitch: info.pitch,
         };
         shared.playhead.store(scene.playhead, Ordering::Relaxed);
         let mut held = 0u128;
@@ -262,6 +264,26 @@ fn dragging_the_waveform_moves_the_handles_or_the_position() {
         assert!(!sets.is_empty() && sets.iter().all(|(p, _)| *p == expected), "{from} -> {to}: {sets:?}");
         assert!((sets[sets.len() - 1].1 - to).abs() < 0.01, "{from} -> {to}: {sets:?}");
     }
+}
+
+#[test]
+fn clicking_the_suggestion_sets_root_and_fine() {
+    let plugin = loaded_plugin();
+    plugin.shared.info.lock().unwrap().pitch = Some(57.12);
+    let on_it = Pos2::new(700.0, 267.0);
+    let params = PvParams::default();
+    let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
+    let root = params.root_note.preview_normalized(57);
+    let fine = params.fine.preview_normalized(-12.0);
+    assert!(sets == [(params.root_note.as_ptr(), root), (params.fine.as_ptr(), fine)], "{sets:?}");
+
+    // Nothing to click once they're set.
+    let params = PvParams::from_defaults(ParamDefaults {
+        root_note: 57,
+        fine_cents: -12.0,
+        ..Default::default()
+    });
+    assert!(drag(&params, &plugin.shared, &mut new_state(), &[on_it]).is_empty());
 }
 
 struct Canvas {

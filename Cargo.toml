@@ -35,6 +35,9 @@ serde = { version = "1", features = ["derive", "rc"] }
 base64 = "0.22"
 rfd = "0.15"
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 # Writes the README screenshots (see src/editor/screenshots.rs).
 png = "0.17"

@@ -162,7 +162,7 @@ fn draw(
             waveform(ui, setter, params, shared);
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
-                section(ui, "TIME", |ui| {
+                section(ui, "TIME", |_| {}, |ui| {
                     knob(ui, setter, &params.position, "POSITION", WARM, false);
                     knob(ui, setter, &params.speed, "SPEED", ICE, true);
                     ui.vertical(|ui| {
@@ -171,12 +171,16 @@ fn draw(
                         loop_mode_button(ui, setter, &params.loop_mode);
                     });
                 });
-                section(ui, "PHASE", |ui| {
+                section(ui, "PHASE", |_| {}, |ui| {
                     knob(ui, setter, &params.transient_preserve, "TRANSIENTS", WARM, false);
                     knob(ui, setter, &params.noise_threshold, "NOISE", VIOLET, false);
                     knob(ui, setter, &params.incoherence, "SMEAR", VIOLET, false);
                 });
-                section(ui, "VOICE", |ui| {
+                let tuning = |ui: &mut egui::Ui| {
+                    mini(ui, setter, &params.fine, "FINE", ACCENT);
+                    root_suggestion(ui, setter, params, shared);
+                };
+                section(ui, "VOICE", tuning, |ui| {
                     knob(ui, setter, &params.attack, "ATTACK", ACCENT, false);
                     knob(ui, setter, &params.release, "RELEASE", ACCENT, false);
                     if params.mode.value() == PlayMode::Drone {
@@ -548,7 +552,13 @@ fn format_time(t: f32, step: f32) -> String {
 // Controls
 // ---------------------------------------------------------------------------------------------
 
-fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+/// `beside` goes on the title's line.
+fn section(
+    ui: &mut egui::Ui,
+    title: &str,
+    beside: impl FnOnce(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui),
+) {
     egui::Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -556,7 +566,14 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).size(10.5).strong().color(DIM));
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.label(RichText::new(title).size(10.5).strong().color(DIM));
+                        beside(ui);
+                    });
+                });
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     add(ui)
@@ -570,7 +587,7 @@ const KNOB_R: f32 = 21.0;
 const ARC_START: f32 = 0.75 * PI;
 const ARC_SWEEP: f32 = 1.5 * PI;
 
-/// Rotary knob bound to a parameter. Drag up/down (Shift = fine), scroll, double-click = reset.
+/// Rotary knob bound to a parameter.
 fn knob<P: Param>(
     ui: &mut egui::Ui,
     setter: &ParamSetter,
@@ -580,39 +597,7 @@ fn knob<P: Param>(
     bipolar: bool,
 ) {
     let (rect, response) = ui.allocate_exact_size(KNOB_SIZE, Sense::click_and_drag());
-    let id = response.id;
-    let current = param.unmodulated_normalized_value();
-
-    if response.drag_started() {
-        setter.begin_set_parameter(param);
-        ui.data_mut(|d| d.insert_temp(id, current));
-    }
-    if response.dragged() {
-        let fine = ui.input(|i| i.modifiers.shift);
-        let delta = response.drag_delta();
-        let speed = if fine { 0.0008 } else { 0.005 };
-        // Accumulate privately so stepped (integer) params still move smoothly under the mouse.
-        let v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(current);
-        let v = (v + (delta.x - delta.y) * speed).clamp(0.0, 1.0);
-        ui.data_mut(|d| d.insert_temp(id, v));
-        setter.set_parameter_normalized(param, v);
-    }
-    if response.drag_stopped() {
-        setter.end_set_parameter(param);
-    }
-    if response.double_clicked() {
-        setter.begin_set_parameter(param);
-        setter.set_parameter_normalized(param, param.default_normalized_value());
-        setter.end_set_parameter(param);
-    }
-    if response.hovered() && !response.dragged() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll != 0.0 {
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, (current + scroll * 0.0015).clamp(0.0, 1.0));
-            setter.end_set_parameter(param);
-        }
-    }
+    turn(ui, setter, param, &response);
 
     let painter = ui.painter();
     let center = Pos2::new(rect.center().x, rect.top() + 28.0);
@@ -658,10 +643,104 @@ fn knob<P: Param>(
         if active { color } else { TEXT },
     );
 
+    knob_hint(response, param);
+}
+
+/// A parameter as a short line of text, turned like a knob.
+fn mini<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &str, color: Color32) {
+    let value = param.normalized_value_to_string(param.modulated_normalized_value(), true);
+    // Wide enough for any value, so the text beside it stays put.
+    let widest = [0.0, 1.0].map(|v| param.normalized_value_to_string(v, true).chars().count());
+    let label_font = FontId::proportional(10.0);
+    let value_font = FontId::monospace(10.5);
+    let width = |text: &str, font: &FontId| {
+        ui.fonts(|f| f.layout_no_wrap(text.into(), font.clone(), TEXT).size().x)
+    };
+    let label_w = width(label, &label_font) + 5.0;
+    let value_w = width("0", &value_font) * widest[0].max(widest[1]).max(value.chars().count()) as f32;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(label_w + value_w, 12.0), Sense::click_and_drag());
+    turn(ui, setter, param, &response);
+    let active = response.hovered() || response.dragged();
+    let painter = ui.painter();
+    painter.text(rect.left_center(), Align2::LEFT_CENTER, label, label_font, if active { TEXT } else { DIM });
+    painter.text(
+        rect.left_center() + Vec2::new(label_w, 0.0),
+        Align2::LEFT_CENTER,
+        value,
+        value_font,
+        if active { color } else { TEXT },
+    );
+    knob_hint(response, param);
+}
+
+/// Drag up/down (Shift = fine), scroll, double-click = reset.
+fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egui::Response) {
+    let id = response.id;
+    let current = param.unmodulated_normalized_value();
+
+    if response.drag_started() {
+        setter.begin_set_parameter(param);
+        ui.data_mut(|d| d.insert_temp(id, current));
+    }
+    if response.dragged() {
+        let fine = ui.input(|i| i.modifiers.shift);
+        let delta = response.drag_delta();
+        let speed = if fine { 0.0008 } else { 0.005 };
+        // Accumulate privately so stepped (integer) params still move smoothly under the mouse.
+        let v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(current);
+        let v = (v + (delta.x - delta.y) * speed).clamp(0.0, 1.0);
+        ui.data_mut(|d| d.insert_temp(id, v));
+        setter.set_parameter_normalized(param, v);
+    }
+    if response.drag_stopped() {
+        setter.end_set_parameter(param);
+    }
+    if response.double_clicked() {
+        setter.begin_set_parameter(param);
+        setter.set_parameter_normalized(param, param.default_normalized_value());
+        setter.end_set_parameter(param);
+    }
+    if response.hovered() && !response.dragged() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0.0 {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, (current + scroll * 0.0015).clamp(0.0, 1.0));
+            setter.end_set_parameter(param);
+        }
+    }
+}
+
+fn knob_hint<P: Param>(response: egui::Response, param: &P) {
     response.on_hover_text_at_pointer(format!(
         "{}\nDrag ↕ · Shift = fine · Scroll · Double-click = reset",
         param.name()
     ));
+}
+
+/// Offers the note the sample seems to have, until Root and Fine are set to it.
+fn root_suggestion(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+    let Some(pitch) = shared.info.lock().unwrap().pitch else {
+        return;
+    };
+    let root = pitch.round();
+    // A sharp sample has to be tuned down.
+    let fine = ((root - pitch) * 1000.0).round() / 10.0;
+    if params.root_note.value() == root as i32 && (params.fine.value() - fine).abs() < 1.0 {
+        return;
+    }
+    let text = RichText::new(format!("Sounds like {} — use", crate::pitch_name(pitch)))
+        .size(10.5)
+        .color(WARM);
+    let clicked = ui
+        .add(egui::Label::new(text).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text_at_pointer("Set Root and Fine so that keys play in tune")
+        .clicked();
+    if clicked {
+        set(setter, &params.root_note, root as i32);
+        set(setter, &params.fine, fine);
+    }
 }
 
 /// Steps through the loop modes.
@@ -911,7 +990,8 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
     let notes_mode = params.mode.value() == PlayMode::Notes;
     ui.horizontal(|ui| {
         if !notes_mode {
-            let pitch = params.root_note.value() as f32 + params.drone_pitch.value();
+            let cents = params.drone_pitch.value() + params.fine.value() / 100.0;
+            let pitch = params.root_note.value() as f32 + cents;
             ui.label(
                 RichText::new(format!(
                     "Drone at {} — switch MODE to NOTES to play from the keyboard",
@@ -941,6 +1021,9 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let voices = shared.active_voices.load(Ordering::Relaxed);
             ui.label(RichText::new(format!("VOICES {voices}/{}", crate::engine::MAX_VOICES)).monospace().size(11.0).color(if voices > 0 { ACCENT } else { FAINT }));
+            if shared.mts_connected.load(Ordering::Relaxed) {
+                ui.label(RichText::new("MTS-ESP").monospace().size(11.0).color(ACCENT));
+            }
             ui.add_space(10.0);
             let retrig = params.retrigger.value();
             ui.label(

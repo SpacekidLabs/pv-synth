@@ -2721,6 +2721,7 @@ version = "0.2.0"
 dependencies = [
  "atomic_float",
  "base64",
+ "cc",
  "nih_plug",
  "nih_plug_egui",
  "png",
