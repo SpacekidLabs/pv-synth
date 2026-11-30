@@ -72,6 +72,7 @@ fn params() -> HopParams {
         transient_preserve: 0.5,
         noise_threshold: 0.0,
         incoherence: 0.0,
+        ..Default::default()
     }
 }
 

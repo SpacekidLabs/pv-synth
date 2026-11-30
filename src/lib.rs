@@ -37,7 +37,7 @@ pub enum PlayMode {
     /// MIDI notes start voices, transposed relative to the root note.
     #[name = "MIDI Notes"]
     Notes,
-    /// One voice plays continuously at original pitch; MIDI is ignored.
+    /// One voice plays continuously; MIDI notes are ignored.
     #[name = "Drone"]
     Drone,
 }
@@ -103,11 +103,24 @@ pub struct PvParams {
     pub release: FloatParam,
     #[id = "bend"]
     pub bend_range: IntParam,
+    #[id = "drone_pitch"]
+    pub drone_pitch: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
     const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", NAMES[note.rem_euclid(12) as usize], note.div_euclid(12) - 1)
+}
+
+/// Name of a note that needn't be a whole semitone, like "D#4 +20 ct".
+fn pitch_name(semitones: f32) -> String {
+    let note = semitones.round();
+    let cents = ((semitones - note) * 100.0).round() as i32;
+    if cents == 0 {
+        note_name(note as i32)
+    } else {
+        format!("{} {cents:+} ct", note_name(note as i32))
+    }
 }
 
 fn ms_param(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
@@ -142,6 +155,7 @@ pub(crate) struct ParamDefaults {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub bend_range: i32,
+    pub drone_pitch: f32,
 }
 
 impl Default for ParamDefaults {
@@ -160,6 +174,7 @@ impl Default for ParamDefaults {
             attack_ms: 10.0,
             release_ms: 400.0,
             bend_range: 2,
+            drone_pitch: 0.0,
         }
     }
 }
@@ -232,6 +247,14 @@ impl PvParams {
             release: ms_param("Release", d.release_ms, 5.0, 10_000.0),
             bend_range: IntParam::new("Bend Range", d.bend_range, IntRange::Linear { min: 0, max: 24 })
                 .with_unit(" st"),
+            drone_pitch: FloatParam::new(
+                "Drone Pitch",
+                d.drone_pitch,
+                FloatRange::Linear { min: -24.0, max: 24.0 },
+            )
+            .with_step_size(0.01)
+            .with_unit(" st")
+            .with_value_to_string(Arc::new(|v| format!("{v:+.2}"))),
         }
     }
 }
@@ -581,6 +604,7 @@ impl Plugin for PvSynth {
             transient_preserve: self.params.transient_preserve.value(),
             noise_threshold: self.params.noise_threshold.value(),
             incoherence: self.params.incoherence.value(),
+            drone_pitch: self.params.drone_pitch.value(),
         };
 
         let env = EnvParams::from_ms(

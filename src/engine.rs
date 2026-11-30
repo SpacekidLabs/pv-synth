@@ -19,7 +19,7 @@ const DRONE_NOTE: u8 = 255;
 const FADE_SECONDS: f32 = 0.005;
 
 /// Per-hop control values (read from plugin parameters once per block).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct HopParams {
     /// Playhead speed in analysis frames per synthesis hop (R_s = R_a, so 1.0 = original tempo).
     pub speed: f32,
@@ -30,6 +30,8 @@ pub struct HopParams {
     pub noise_threshold: f32,
     /// 0 = coherent phase vocoder, 1 = fully random phase (PaulStretch-style wash).
     pub incoherence: f32,
+    /// Drone pitch in semitones from the sample's own.
+    pub drone_pitch: f32,
 }
 
 /// Linear attack / release, expressed as per-sample increments.
@@ -160,7 +162,7 @@ pub struct Engine {
     /// voices; always advances by `speed` per hop unless frozen.
     master: f64,
     master_counter: usize,
-    /// Pitch-bend ratio applied to every note voice.
+    /// Pitch-bend ratio applied to every voice.
     bend_ratio: f32,
     /// Fading remains of voices that were cut off, as a ring read at `tail_pos`.
     tails: [Vec<f32>; OUT_CHANNELS],
@@ -301,7 +303,7 @@ impl Engine {
         self.bend_ratio = 2f32.powf(semitones / 12.0);
     }
 
-    /// Turn the always-on drone voice (unpitched, follows the master playhead) on or off.
+    /// Turn the always-on drone voice (follows the master playhead) on or off.
     pub fn set_drone(&mut self, on: bool, p: &HopParams) {
         let idx = self
             .voices
@@ -540,11 +542,12 @@ impl Engine {
         let v = &mut self.voices[vi];
         let s = &mut self.scratch;
         let tables = &mut self.tables[self.size_idx];
-        let ratio = if v.note == DRONE_NOTE {
-            1.0
+        let own = if v.note == DRONE_NOTE {
+            2f32.powf(p.drone_pitch / 12.0)
         } else {
-            v.ratio * self.bend_ratio
+            v.ratio
         };
+        let ratio = own * self.bend_ratio;
 
         // --- 1. Playhead ---------------------------------------------------------------
         if v.follow_master {
@@ -728,6 +731,7 @@ mod tests {
             transient_preserve: 0.0,
             noise_threshold: 0.0,
             incoherence: 0.0,
+            ..Default::default()
         }
     }
 
@@ -796,6 +800,21 @@ mod tests {
         let level = rms(&out[8_000..]);
         assert!(level > 0.1 && level < 0.6, "rms {level}");
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn drone_follows_its_pitch_and_the_bend() {
+        let sr = 48_000.0;
+        for (pitch, bend, expected) in [(0.0, 0.0, 0.0f32), (7.0, 0.0, 7.0), (-5.5, 0.0, -5.5), (3.0, -2.0, 1.0)] {
+            let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+            let mut p = params(1.0, false);
+            p.drone_pitch = pitch;
+            e.set_pitch_bend(bend);
+            e.set_drone(true, &p);
+            let out: Vec<f32> = (0..60_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+            let hz = zc_freq(&out[8_000..56_000], sr);
+            assert!((hz - 440.0 * 2f32.powf(expected / 12.0)).abs() < 4.0, "{pitch} + {bend}: {hz}");
+        }
     }
 
     #[test]

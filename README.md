@@ -15,7 +15,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting that preserves timbre. Includes attack/release, pitch bend and retrigger-at-position.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
-- **Drone mode.** One always-on voice at the original pitch, with no MIDI needed.
+- **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
 
 | Frozen drone with smear | Drag and drop a sample |
@@ -50,7 +50,7 @@ The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welco
 1. **Load a sample.** Drop a file onto the window or click **Load sample…**. The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
 2. **Pick a mode.**
    - **NOTES** (default): MIDI notes and the computer keyboard start voices, transposed relative to **Root**.
-   - **DRONE**: one voice plays continuously at the original pitch.
+   - **DRONE**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
 
 ### Computer keyboard
@@ -84,7 +84,8 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | | Smear | Blend from a coherent phase vocoder (0 %) to fully randomised phase (100 %) |
 | **Voice** | Attack / Release | Note fade-in and fade-out |
 | | Root | The note that plays the sample at its original pitch |
-| | Bend | Pitch-bend range in semitones |
+| | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
+| | Bend | Pitch-bend range in semitones, for notes and the drone |
 | | Gain | Output level |
 | **Header** | Mode | NOTES or DRONE |
 | | FFT | 2048 (tighter in time) or 4096 (smoother, better for drones). Changing it re-analyses the sample |

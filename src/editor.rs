@@ -178,7 +178,11 @@ fn draw(
                 section(ui, "VOICE", |ui| {
                     knob(ui, setter, &params.attack, "ATTACK", ACCENT, false);
                     knob(ui, setter, &params.release, "RELEASE", ACCENT, false);
-                    knob(ui, setter, &params.root_note, "ROOT", ACCENT, false);
+                    if params.mode.value() == PlayMode::Drone {
+                        knob(ui, setter, &params.drone_pitch, "PITCH", ACCENT, true);
+                    } else {
+                        knob(ui, setter, &params.root_note, "ROOT", ACCENT, false);
+                    }
                     knob(ui, setter, &params.bend_range, "BEND", ACCENT, false);
                     knob(ui, setter, &params.gain, "GAIN", TEXT, false);
                 });
@@ -829,7 +833,15 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
     let notes_mode = params.mode.value() == PlayMode::Notes;
     ui.horizontal(|ui| {
         if !notes_mode {
-            ui.label(RichText::new("Drone mode — switch MODE to NOTES to play from the keyboard").size(11.5).color(DIM));
+            let pitch = params.root_note.value() as f32 + params.drone_pitch.value();
+            ui.label(
+                RichText::new(format!(
+                    "Drone at {} — switch MODE to NOTES to play from the keyboard",
+                    crate::pitch_name(pitch)
+                ))
+                .size(11.5)
+                .color(DIM),
+            );
         } else if focused {
             ui.label(RichText::new("⌨  KEYBOARD ON").size(11.5).strong().color(ACCENT));
             ui.label(
