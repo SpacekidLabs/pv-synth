@@ -188,6 +188,7 @@ fn draw(
                     } else {
                         knob(ui, setter, &params.root_note, "ROOT", ACCENT, false);
                     }
+                    knob(ui, setter, &params.formant, "FORMANT", VIOLET, true);
                     knob(ui, setter, &params.bend_range, "BEND", ACCENT, false);
                     knob(ui, setter, &params.gain, "GAIN", TEXT, false);
                 });
@@ -595,7 +596,7 @@ fn section(
         });
 }
 
-const KNOB_SIZE: Vec2 = Vec2::new(62.0, 88.0);
+const KNOB_SIZE: Vec2 = Vec2::new(58.0, 88.0);
 const KNOB_R: f32 = 21.0;
 const ARC_START: f32 = 0.75 * PI;
 const ARC_SWEEP: f32 = 1.5 * PI;

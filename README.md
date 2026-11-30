@@ -13,7 +13,8 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Freeze.** Holds the current spectral frame indefinitely. Each bin keeps rotating at its own measured frequency, so a frozen sound stays alive without beating or cancelling.
 - **Transient preservation.** Onsets found in the sample re-align the phases across frequency, so attacks stay sharp instead of smearing.
 - **Noise and smear controls.** Quiet bins can get random phase for natural-sounding air (Noise). Smear blends from a coherent phase vocoder to fully diffuse spectral wash.
-- **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting that preserves timbre. Includes attack/release, pitch bend and retrigger-at-position.
+- **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
+- **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
 - **Velocity** can move a note's start, smear it or change its brightness, in either direction.
@@ -89,6 +90,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **Voice** | Attack / Release | Note fade-in and fade-out |
 | | Root | The note that plays the sample at its original pitch |
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
+| | Formant | Moves the spectral envelope up or down, for notes, drone and freeze. At 0 it stays where the sample has it |
 | | Fine | Fine tuning in cents, for notes and the drone. When a sample has a clear pitch, a suggestion appears next to it: click to set Root and Fine |
 | | Bend | Pitch-bend range in semitones, for notes and the drone |
 | | Gain | Output level |
@@ -113,15 +115,17 @@ On the waveform:
    - the magnitude
    - the **horizontal phase gradient**: how far the phase advances over one hop, unwrapped around the bin's centre frequency, which encodes each partial's true frequency
    - the **vertical phase gradient**: the phase difference from the previous bin, used to rebuild phase relationships at onsets
-3. **Onsets** come from log spectral flux with an adaptive threshold and peak picking.
+3. **Spectral envelope:** a smooth curve over the partials' peaks (true envelope, by cepstral smoothing), kept per frame.
+4. **Onsets** come from log spectral flux with an adaptive threshold and peak picking.
 
 **Synthesis** runs on the audio thread, per voice, every hop (`src/engine.rs`):
 1. Advance the fractional playhead, then interpolate magnitudes and phase advances between the two nearest frames.
 2. **Horizontal integration:** `phase[k] += Δθ_t[k]`. This also runs while frozen, which is what keeps a frozen frame sounding like a steady tone instead of a buzz.
 3. **Vertical reset at onsets:** when the playhead crosses an onset, phases are rebuilt bin by bin from the vertical gradient, which removes transient smearing.
 4. **Pitch shift:** peak-locked bin shifting (Laroche & Dolson). Every bin in a spectral peak's region moves by the same whole number of bins, keeping the peak's shape, and its phase advance is scaled to the new frequency.
-5. **Noise / Smear:** randomise quiet bins and/or add random phase to every bin.
-6. **Resynthesis:** inverse real FFT, synthesis window, overlap-add.
+5. **Formants:** each moved bin gives up the envelope at its old place and takes on the one at its new place. The frame's power stays the same.
+6. **Noise / Smear:** randomise quiet bins and/or add random phase to every bin.
+7. **Resynthesis:** inverse real FFT, synthesis window, overlap-add.
 
 New notes pre-fill their first few frames so they start at full level within about a millisecond, instead of fading in over a whole window.
 
@@ -203,4 +207,5 @@ The README screenshots are rendered offscreen from the real editor code with a s
 - [nih-plug](https://github.com/robbert-vdh/nih-plug) · [egui](https://github.com/emilk/egui) · [egui-baseview](https://github.com/BillyDM/egui-baseview) · [realfft](https://github.com/HEnquist/realfft) · [symphonia](https://github.com/pdeljanov/Symphonia)
 - [MTS-ESP](https://github.com/ODDSound/MTS-ESP) client by ODDSound (licence in `vendor/mts-esp/`)
 - A. de Cheveigné & H. Kawahara, *YIN, a fundamental frequency estimator for speech and music* (2002)
+- A. Röbel & X. Rodet, *Efficient spectral envelope estimation and its application to pitch shifting and envelope preservation* (2005)
 - J. Laroche & M. Dolson, *Improved phase vocoder time-scale modification of audio* (1999)

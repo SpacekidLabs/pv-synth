@@ -1,5 +1,5 @@
 //! Offline (background-thread) analysis of a loaded sample: STFT, polar decomposition,
-//! horizontal / vertical phase gradients and onset detection.
+//! horizontal / vertical phase gradients, spectral envelopes and onset detection.
 //!
 //! Everything here may allocate freely. The finished [`Analysis`] is moved, boxed,
 //! to the audio thread where it is only read.
@@ -13,6 +13,8 @@ use std::f32::consts::TAU;
 /// floats), so this bounds memory to a few hundred MB.
 pub const MAX_SECONDS: f32 = 180.0;
 pub const MAX_CHANNELS: usize = 2;
+/// Points of a spectral envelope, evenly spaced from 0 Hz to Nyquist.
+pub const ENV_POINTS: usize = 257;
 
 pub struct Analysis {
     pub fft_size: usize,
@@ -33,6 +35,8 @@ pub struct Analysis {
     dphi_f: Vec<f32>,
     /// Loudest bin per frame, M_max[c][m] (for the relative noise threshold).
     frame_peak: Vec<f32>,
+    /// Log spectral envelope per frame, [c][m][point].
+    envelope: Vec<f32>,
     /// Peak-picked onset strength per frame in [0, 1]; 0 = not an onset.
     pub onset: Vec<f32>,
 }
@@ -113,6 +117,12 @@ impl Analysis {
             }
         }
 
+        let mut envelope = vec![0.0f32; num_channels * num_frames * ENV_POINTS];
+        let mut estimator = EnvelopeEstimator::new(&mut planner, sample_rate);
+        for (mag, env) in mag.chunks_exact(num_bins).zip(envelope.chunks_exact_mut(ENV_POINTS)) {
+            estimator.estimate(mag, env);
+        }
+
         let onset = detect_onsets(&mag, num_channels, num_frames, num_bins);
 
         Self {
@@ -126,6 +136,7 @@ impl Analysis {
             dphi_t,
             dphi_f,
             frame_peak,
+            envelope,
             onset,
         }
     }
@@ -156,8 +167,98 @@ impl Analysis {
         self.frame_peak[c * self.num_frames + frame]
     }
 
+    /// Natural log of the spectral envelope of one frame.
+    #[inline]
+    pub fn envelope(&self, channel: usize, frame: usize) -> &[f32] {
+        let c = channel.min(self.num_channels - 1);
+        &self.envelope[(c * self.num_frames + frame) * ENV_POINTS..][..ENV_POINTS]
+    }
+
     pub fn onset_count(&self) -> usize {
         self.onset.iter().filter(|&&s| s > 0.0).count()
+    }
+}
+
+/// Finds the smooth curve over the partials' peaks: the "true envelope" of Röbel & Rodet (2005),
+/// on a spectrum thinned to its loudest bins.
+struct EnvelopeEstimator {
+    fft: Fft,
+    /// Gain per quefrency.
+    lifter: Vec<f32>,
+    log: Vec<f32>,
+    target: Vec<f32>,
+    mirrored: Vec<f32>,
+    cepstrum: Vec<Complex32>,
+}
+
+impl EnvelopeEstimator {
+    /// Finer ripples than one per this time's inverse (about 830 Hz) belong to the partials.
+    const CUTOFF_SECONDS: f32 = 0.0012;
+    const MAX_ROUNDS: usize = 12;
+    /// Natural log: close enough to the peaks at about 1.7 dB.
+    const CLOSE: f32 = 0.2;
+
+    fn new(planner: &mut RealFftPlanner<f32>, sample_rate: f32) -> Self {
+        let size = 2 * (ENV_POINTS - 1);
+        let cutoff = (Self::CUTOFF_SECONDS * sample_rate).clamp(8.0, size as f32 / 2.0);
+        let lifter = (0..ENV_POINTS)
+            .map(|q| {
+                let x = q as f32 / cutoff;
+                let gain = match x {
+                    x if x <= 0.8 => 1.0,
+                    x if x < 1.2 => 0.5 + 0.5 * (std::f32::consts::PI * (x - 0.8) / 0.4).cos(),
+                    _ => 0.0,
+                };
+                gain / size as f32
+            })
+            .collect();
+        Self {
+            fft: Fft::new(planner, size),
+            lifter,
+            log: vec![0.0; ENV_POINTS],
+            target: vec![0.0; ENV_POINTS],
+            mirrored: vec![0.0; size],
+            cepstrum: vec![Complex32::default(); ENV_POINTS],
+        }
+    }
+
+    fn estimate(&mut self, mag: &[f32], env: &mut [f32]) {
+        let peak = mag.iter().cloned().fold(0.0, f32::max);
+        if peak < 1e-9 {
+            env.fill(0.0);
+            return;
+        }
+        let per_point = (mag.len() - 1) / (ENV_POINTS - 1);
+        for (g, log) in self.log.iter_mut().enumerate() {
+            let k = g * per_point;
+            let near = &mag[k.saturating_sub(per_point / 2)..(k + per_point / 2 + 1).min(mag.len())];
+            *log = near.iter().cloned().fold(peak * 1e-4, f32::max).ln();
+        }
+        self.target.copy_from_slice(&self.log);
+        for _ in 0..Self::MAX_ROUNDS {
+            self.smooth(env);
+            let gap = self.log.iter().zip(env.iter()).map(|(l, e)| l - e).fold(0.0, f32::max);
+            if gap < Self::CLOSE {
+                break;
+            }
+            // Lift whatever lies under the curve, so the next one rises to the peaks.
+            for (t, e) in self.target.iter_mut().zip(env.iter()) {
+                *t = t.max(*e);
+            }
+        }
+    }
+
+    fn smooth(&mut self, env: &mut [f32]) {
+        let size = self.mirrored.len();
+        for i in 0..size {
+            self.mirrored[i] = self.target[if i < ENV_POINTS { i } else { size - i }];
+        }
+        self.fft.forward(&mut self.mirrored, &mut self.cepstrum);
+        for (c, gain) in self.cepstrum.iter_mut().zip(&self.lifter) {
+            *c *= *gain;
+        }
+        self.fft.inverse(&mut self.cepstrum, &mut self.mirrored);
+        env.copy_from_slice(&self.mirrored[..ENV_POINTS]);
     }
 }
 

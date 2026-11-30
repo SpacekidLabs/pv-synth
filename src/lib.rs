@@ -132,6 +132,8 @@ pub struct PvParams {
     pub velocity_smear: FloatParam,
     #[id = "vel_bright"]
     pub velocity_bright: FloatParam,
+    #[id = "formant"]
+    pub formant: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -207,6 +209,7 @@ pub(crate) struct ParamDefaults {
     pub velocity_start: f32,
     pub velocity_smear: f32,
     pub velocity_bright: f32,
+    pub formant: f32,
 }
 
 impl Default for ParamDefaults {
@@ -233,6 +236,7 @@ impl Default for ParamDefaults {
             velocity_start: 0.0,
             velocity_smear: 0.0,
             velocity_bright: 0.0,
+            formant: 0.0,
         }
     }
 }
@@ -324,6 +328,10 @@ impl PvParams {
             velocity_start: bipolar_param("Velocity to Start", d.velocity_start),
             velocity_smear: bipolar_param("Velocity to Smear", d.velocity_smear),
             velocity_bright: bipolar_param("Velocity to Brightness", d.velocity_bright),
+            formant: FloatParam::new("Formant", d.formant, FloatRange::Linear { min: -24.0, max: 24.0 })
+                .with_step_size(0.01)
+                .with_unit(" st")
+                .with_value_to_string(Arc::new(|v| format!("{v:+.2}"))),
         }
     }
 }
@@ -687,6 +695,7 @@ impl Plugin for PvSynth {
             incoherence: self.params.incoherence.value(),
             drone_pitch: self.params.drone_pitch.value(),
             fine: self.params.fine.value(),
+            formant: self.params.formant.value(),
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),

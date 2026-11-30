@@ -5,7 +5,7 @@
 //! planned up front, so nothing reachable from [`Engine::next_frame`], [`Engine::note_on`] or
 //! [`Engine::note_off`] allocates, locks or does I/O.
 
-use crate::analysis::Analysis;
+use crate::analysis::{Analysis, ENV_POINTS};
 use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
 use crate::tuning::{self, TuningSource};
 use crate::LoopMode;
@@ -23,6 +23,8 @@ const FADE_SECONDS: f32 = 0.005;
 const TILT_DB_PER_OCTAVE: f32 = 6.0;
 const TILT_PIVOT_HZ: f32 = 1_000.0;
 const TILT_MAX_DB: f32 = 24.0;
+/// Most the formant correction raises a bin, in dB, so a sample's noise floor stays down.
+const FORMANT_MAX_BOOST_DB: f32 = 30.0;
 
 /// Per-hop control values (read from plugin parameters once per block).
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,9 @@ pub struct HopParams {
     pub drone_pitch: f32,
     /// Cents, for notes and the drone.
     pub fine: f32,
+    /// Semitones the spectral envelope moves by. At 0 it stays where the sample has it, however
+    /// far the pitch is shifted.
+    pub formant: f32,
     /// The part of the sample that plays, 0..1. Swapped ends are fine.
     pub loop_start: f32,
     pub loop_end: f32,
@@ -67,6 +72,7 @@ impl Default for HopParams {
             incoherence: 0.0,
             drone_pitch: 0.0,
             fine: 0.0,
+            formant: 0.0,
             loop_start: 0.0,
             loop_end: 1.0,
             loop_mode: LoopMode::Loop,
@@ -266,6 +272,9 @@ struct Scratch {
     map_adv: Vec<f32>,
     map_best: Vec<f32>,
     map_src: Vec<u32>,
+    /// Log envelope at the source bins, and where each target bin should end up.
+    env_src: Vec<f32>,
+    env_dst: Vec<f32>,
     rand_noise: Vec<f32>,
     rand_incoh: Vec<f32>,
     spectrum: Vec<Complex32>,
@@ -344,6 +353,8 @@ impl Engine {
                 map_adv: vec![0.0; bins],
                 map_best: vec![0.0; bins],
                 map_src: vec![0; bins],
+                env_src: vec![0.0; bins],
+                env_dst: vec![0.0; bins],
                 rand_noise: vec![0.0; bins],
                 rand_incoh: vec![0.0; bins],
                 spectrum: vec![Complex32::default(); bins],
@@ -849,6 +860,9 @@ impl Engine {
         }
 
         let identity = (ratio - 1.0).abs() < 1e-5;
+        let formant_ratio = 2f32.powf(p.formant / 12.0);
+        let shape = !identity || p.formant != 0.0;
+        let max_boost = FORMANT_MAX_BOOST_DB * std::f32::consts::LN_10 / 20.0;
         let channels_to_render = a.num_channels.min(OUT_CHANNELS);
         for c in 0..channels_to_render {
             // --- 3. Interpolated magnitude and phase advance at the fractional playhead ---
@@ -872,12 +886,38 @@ impl Engine {
                 }
             }
 
+            // Envelope to take off each source bin and to put on each target bin.
+            if shape {
+                let (e0, e1) = (a.envelope(c, i0), a.envelope(c, i1));
+                let at = |bin: f32| -> f32 {
+                    let x = (bin * (ENV_POINTS - 1) as f32 / (bins - 1) as f32).min((ENV_POINTS - 1) as f32);
+                    let g = (x as usize).min(ENV_POINTS - 2);
+                    let f = x - g as f32;
+                    let lo = e0[g] + (e1[g] - e0[g]) * frac;
+                    let hi = e0[g + 1] + (e1[g + 1] - e0[g + 1]) * frac;
+                    lo + (hi - lo) * f
+                };
+                for k in 0..bins {
+                    s.env_src[k] = at(k as f32);
+                    s.env_dst[k] = at(k as f32 / formant_ratio);
+                }
+            }
+            // Power before and after, to keep the level.
+            let (mut power_in, mut power_out) = (0.0f32, 0.0f32);
+
             // --- 4. Pitch: move bin k to bin round(k·r), scaling its phase advance by r ---
             if identity {
                 s.map_mag[..bins].copy_from_slice(&s.mag[..bins]);
                 s.map_adv[..bins].copy_from_slice(&s.adv[..bins]);
                 for (k, src) in s.map_src[..bins].iter_mut().enumerate() {
                     *src = k as u32;
+                }
+                if shape {
+                    for k in 0..bins {
+                        power_in += s.mag[k] * s.mag[k];
+                        s.map_mag[k] *= (s.env_dst[k] - s.env_src[k]).min(max_boost).exp();
+                        power_out += s.map_mag[k] * s.map_mag[k];
+                    }
                 }
             } else {
                 // Peak-locked shifting (Laroche & Dolson): every bin in a peak's region of
@@ -909,14 +949,24 @@ impl Engine {
                             continue;
                         }
                         let t = t as usize;
-                        s.map_mag[t] += s.mag[j];
-                        if s.mag[j] > s.map_best[t] {
-                            s.map_best[t] = s.mag[j];
+                        let mag = s.mag[j] * (s.env_dst[t] - s.env_src[j]).min(max_boost).exp();
+                        power_in += s.mag[j] * s.mag[j];
+                        power_out += mag * mag;
+                        s.map_mag[t] += mag;
+                        if mag > s.map_best[t] {
+                            s.map_best[t] = mag;
                             s.map_adv[t] = s.adv[j] + extra;
                             s.map_src[t] = j as u32;
                         }
                     }
                     k = end;
+                }
+            }
+
+            if shape && power_out > 0.0 {
+                let level = (power_in / power_out).sqrt();
+                for mag in &mut s.map_mag[..bins] {
+                    *mag *= level;
                 }
             }
 
@@ -1406,6 +1456,124 @@ mod tests {
         let turned: Vec<f32> =
             (0..40_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0] / 0.9).collect();
         assert!(alone == turned);
+    }
+
+    /// Gain of a vowel's vocal tract ("a", three formants) at `hz`.
+    fn vowel_gain(hz: f32) -> f32 {
+        [(730.0, 90.0, 1.0), (1_090.0, 110.0, 0.6), (2_440.0, 170.0, 0.25)]
+            .into_iter()
+            .map(|(f, bw, a): (f32, f32, f32)| a / (1.0 + ((hz - f) / bw).powi(2)).sqrt())
+            .sum::<f32>()
+            + 0.01
+    }
+
+    fn vowel(f0: f32, sr: f32, len: usize) -> Vec<f32> {
+        let partials: Vec<(f32, f32)> = (1..)
+            .map(|h| h as f32 * f0)
+            .take_while(|hz| *hz < 8_000.0)
+            .map(|hz| (hz, 0.2 * vowel_gain(hz)))
+            .collect();
+        (0..len)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                partials
+                    .iter()
+                    .map(|&(hz, a)| a * (TAU * ((hz as f64 * t) % 1.0) as f32 + hz * hz * 1e-5).sin())
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// Mean distance in dB between the partials of `out` and the vowel's gain curve moved by
+    /// `formant` semitones, after matching levels.
+    fn vowel_error(out: &[f32], f0: f32, sr: f32, formant: f32) -> f32 {
+        let n = 8_192;
+        let mut planner = RealFftPlanner::new();
+        let mut fft = Fft::new(&mut planner, n);
+        let window = stft::hann(n);
+        let mut mean = vec![0.0f32; stft::num_bins(n)];
+        for chunk in out.chunks_exact(n) {
+            let mut x: Vec<f32> = chunk.iter().zip(&window).map(|(a, w)| a * w).collect();
+            let mut spec = vec![Complex32::default(); stft::num_bins(n)];
+            fft.forward(&mut x, &mut spec);
+            for (m, c) in mean.iter_mut().zip(spec) {
+                *m += c.norm();
+            }
+        }
+        let moved = 2f32.powf(formant / 12.0);
+        let diff: Vec<f32> = (1..)
+            .map(|h| h as f32 * f0)
+            .take_while(|hz| *hz < 3_500.0)
+            .map(|hz| {
+                let k = (hz * n as f32 / sr).round() as usize;
+                let got = mean[k - 2..=k + 2].iter().cloned().fold(0.0, f32::max);
+                20.0 * (got / vowel_gain(hz / moved)).log10()
+            })
+            .collect();
+        let level = diff.iter().sum::<f32>() / diff.len() as f32;
+        diff.iter().map(|d| (d - level).abs()).sum::<f32>() / diff.len() as f32
+    }
+
+    #[test]
+    fn a_voice_keeps_its_formants_over_two_octaves() {
+        let sr = 48_000.0;
+        let f0 = 160.0;
+        for n in [2048, 4096] {
+            let mut e = engine_with(vowel(f0, sr, 96_000), n, sr);
+            let mut render = |p: &HopParams, semitones: f32| -> Vec<f32> {
+                let ratio = 2f32.powf(semitones / 12.0);
+                e.reset();
+                e.note_on(60, 0, None, 1.0, ratio, Some(0.1), p);
+                let out: Vec<f32> = (0..50_000).map(|_| e.next_frame(p, &EnvParams::INSTANT)[0]).collect();
+                out[9_000..].to_vec()
+            };
+            for freeze in [false, true] {
+                let p = params(1.0, freeze);
+                let level = rms(&render(&p, 0.0));
+                for semitones in [-12.0, -7.0, -3.0, 4.0, 7.0, 12.0] {
+                    let what = format!("{n}, {semitones} st, freeze {freeze}");
+                    let f = f0 * 2f32.powf(semitones / 12.0);
+                    let out = render(&p, semitones);
+                    let kept = vowel_error(&out, f, sr, 0.0);
+                    // What shifting alone would do.
+                    let moved = vowel_error(&out, f, sr, semitones);
+                    assert!(kept < 2.0 && kept < 0.75 * moved, "{what}: kept {kept} dB, moved {moved} dB");
+                    assert!((0.8..1.2).contains(&(rms(&out) / level)), "{what}: level {}", rms(&out) / level);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn formant_moves_the_envelope_for_notes_drone_and_freeze() {
+        let sr = 48_000.0;
+        let f0 = 160.0;
+        let mut e = engine_with(vowel(f0, sr, 96_000), 2048, sr);
+        for drone in [true, false] {
+            for freeze in [true, false] {
+                for formant in [-7.0, -4.0, 4.0, 7.0] {
+                    let mut p = params(1.0, freeze);
+                    p.formant = formant;
+                    e.reset();
+                    e.seek(0.1);
+                    e.set_drone(drone, &p);
+                    let mut f = f0;
+                    if !drone {
+                        f *= 2f32.powf(5.0 / 12.0);
+                        e.note_on(65, 0, None, 1.0, f / f0, Some(0.1), &p);
+                    }
+                    let out: Vec<f32> = (0..50_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+                    let moved = vowel_error(&out[9_000..], f, sr, formant);
+                    let still = vowel_error(&out[9_000..], f, sr, 0.0);
+                    let what = format!("drone {drone}, freeze {freeze}, {formant} st: {moved} dB, {still} dB");
+                    assert!(moved < 2.0 && moved < 0.75 * still, "{what}");
+                    e.set_drone(false, &p);
+                    for _ in 0..10 {
+                        e.next_frame(&p, &EnvParams::INSTANT);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
