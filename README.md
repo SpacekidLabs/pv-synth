@@ -22,47 +22,28 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 |---|---|
 | ![Drone mode, frozen, with noise and smear](docs/screenshot-freeze.png) | ![Dropping a file onto the plugin](docs/screenshot-drop.png) |
 
-## Installing
+## Install
 
-### macOS installer
+You need a Mac (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments. There is no Audio Unit, so Logic Pro and GarageBand can't load it. The release is macOS only.
 
-Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/pv-synth/releases) and open it. It runs on Apple Silicon and Intel and installs only the plugins:
+1. Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/pv-synth/releases).
+2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
+3. Rescan plugins in your DAW. PV Synth shows up as an instrument, by *PVSYNTH*.
+
+It installs these two plugins and nothing else:
 
 - `/Library/Audio/Plug-Ins/VST3/PV Synth.vst3`
 - `/Library/Audio/Plug-Ins/CLAP/PV Synth.clap`
 
-The installer isn't signed by an Apple developer yet, so macOS will refuse to open it the first time. Right-click it and choose **Open**, or allow it in **System Settings → Privacy & Security**. After that, DAWs load the plugins without further warnings. Then rescan plugins in your DAW.
+**To uninstall**, delete those two files and rescan. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW lists PV Synth twice.
 
-To build the installer yourself: `scripts/make-pkg.sh` (output in `target/pkg/`).
+### Tested with
 
-### From source
-
-You'll need [Rust](https://rustup.rs) (stable).
-
-```bash
-git clone https://github.com/SpacekidLabs/PV_SYNTH.git
-cd PV_SYNTH
-cargo xtask bundle pvsynth --release
-```
-
-This produces `target/bundled/PV Synth.vst3` and `target/bundled/PV Synth.clap`. Copy them to your plugin folders:
-
-| OS | VST3 | CLAP |
+| Host | Format | Result |
 |---|---|---|
-| macOS | `~/Library/Audio/Plug-Ins/VST3/` | `~/Library/Audio/Plug-Ins/CLAP/` |
-| Windows | `C:\Program Files\Common Files\VST3\` | `C:\Program Files\Common Files\CLAP\` |
-| Linux | `~/.vst3/` | `~/.clap/` |
+| Ableton Live (macOS) | VST3 | Works: loading samples, save and reopen, automation, computer keyboard, NOTES and DRONE |
 
-On macOS, for example:
-
-```bash
-cp -R "target/bundled/PV Synth.vst3" ~/Library/Audio/Plug-Ins/VST3/
-cp -R "target/bundled/PV Synth.clap" ~/Library/Audio/Plug-Ins/CLAP/
-```
-
-Then rescan plugins in your DAW. PV Synth shows up as an instrument.
-
-> PV Synth has been built and tested on macOS. The code is cross-platform, but it hasn't been tried on Windows or Linux yet.
+The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
 
 ## Playing it
 
@@ -147,6 +128,7 @@ src/
   editor/screenshots.rs  offscreen renderer that produces the README screenshots
   main.rs          optional standalone app
 vendor/egui-baseview/    egui-baseview with a small patch (see below)
+tests/                   loads a WAV and plays it in both modes
 xtask/                   nih-plug bundler
 ```
 
@@ -159,10 +141,31 @@ xtask/                   nih-plug bundler
 
 It's wired in with a `[patch]` entry in `Cargo.toml`.
 
-## Development
+## Build from source
+
+You'll need [Rust](https://rustup.rs) (stable).
 
 ```bash
-cargo test --release                                   # DSP unit tests
+git clone https://github.com/SpacekidLabs/pv-synth.git
+cd pv-synth
+cargo xtask bundle pvsynth --release
+```
+
+This produces `target/bundled/PV Synth.vst3` and `target/bundled/PV Synth.clap`. On macOS, copy them to your plugin folders and rescan:
+
+```bash
+cp -R "target/bundled/PV Synth.vst3" ~/Library/Audio/Plug-Ins/VST3/
+cp -R "target/bundled/PV Synth.clap" ~/Library/Audio/Plug-Ins/CLAP/
+```
+
+To build the universal installer: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` once, then `scripts/make-pkg.sh` (output in `target/pkg/`).
+
+Windows and Linux builds from source are untested. The code is cross-platform, but nobody has tried them yet.
+
+### Development
+
+```bash
+cargo test --release                                   # DSP and WAV playback tests
 cargo build --features assert_process_allocs           # panics if the audio thread allocates (debug builds)
 cargo run --release --features standalone --bin pvsynth_standalone   # try it without a DAW
 cargo test --release render_readme_screenshots -- --ignored          # regenerate docs/*.png
@@ -177,6 +180,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 - Samples are capped at 180 s. The spectral tables are about 3 × frames × bins × channels floats, so a long stereo file at FFT 4096 can use a few hundred MB.
 - Mono or stereo only. Files with more channels are folded down to stereo.
 - Aftertouch and the mod wheel aren't mapped yet.
+- No Audio Unit (so no Logic Pro or GarageBand), and no Windows or Linux release.
 
 ## Credits
 
