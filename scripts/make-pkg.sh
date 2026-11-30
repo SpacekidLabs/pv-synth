@@ -22,6 +22,7 @@ PKG_ID="com.spacekidlabs.pvsynth"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 OUT_DIR="target/pkg"
 STAGE="$OUT_DIR/stage"
+RES="$OUT_DIR/resources"
 PKG_NAME="PV-Synth-$VERSION-universal.pkg"
 
 if [[ "${1:-}" != "--skip-build" ]]; then
@@ -29,7 +30,7 @@ if [[ "${1:-}" != "--skip-build" ]]; then
 fi
 
 rm -rf "$OUT_DIR"
-mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP"
+mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
 cp -R "target/bundled/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
 cp -R "target/bundled/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
 
@@ -43,8 +44,17 @@ for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Au
   plist="$bundle/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$plist"
+
+  # The licences travel with the plugin (before signing, so the signature covers them).
+  mkdir -p "$bundle/Contents/Resources"
+  cp LICENSE THIRD_PARTY_LICENSES.txt "$bundle/Contents/Resources/"
   xattr -cr "$bundle"
   codesign --force --deep --sign - "$bundle" >/dev/null
+
+  for text in LICENSE THIRD_PARTY_LICENSES.txt; do
+    cmp -s "$text" "$bundle/Contents/Resources/$text" || { echo "error: $bundle has no current $text" >&2; exit 1; }
+  done
+  codesign --verify "$bundle"
 done
 
 # Without this, Installer may "relocate" the plugins to wherever an older copy
@@ -66,10 +76,13 @@ pkgbuild \
   --install-location / \
   "$OUT_DIR/plugins.pkg" >/dev/null
 
+sed "s/@VERSION@/$VERSION/g" scripts/pkg/welcome.html > "$RES/welcome.html"
+
 cat > "$OUT_DIR/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
   <title>$NAME $VERSION</title>
+  <welcome file="welcome.html" mime-type="text/html"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
   <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
   <choices-outline>
@@ -84,10 +97,11 @@ EOF
 
 productbuild \
   --distribution "$OUT_DIR/distribution.xml" \
+  --resources "$RES" \
   --package-path "$OUT_DIR" \
   --identifier "$PKG_ID" \
   --version "$VERSION" \
   "$OUT_DIR/$PKG_NAME" >/dev/null
 
-rm -rf "$STAGE" "$OUT_DIR/plugins.pkg" "$OUT_DIR/components.plist" "$OUT_DIR/distribution.xml"
+rm -rf "$STAGE" "$RES" "$OUT_DIR/plugins.pkg" "$OUT_DIR/components.plist" "$OUT_DIR/distribution.xml"
 echo "Created $OUT_DIR/$PKG_NAME"

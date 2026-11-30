@@ -33,7 +33,7 @@ Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/S
 
 The installer isn't signed by an Apple developer yet, so macOS will refuse to open it the first time. Right-click it and choose **Open**, or allow it in **System Settings → Privacy & Security**. After that, DAWs load the plugins without further warnings. Then rescan plugins in your DAW.
 
-To build the installer yourself: `scripts/make-pkg.sh` (output in `target/pkg/`).
+To build the installer yourself: `scripts/make-pkg.sh` (output in `target/pkg/`). Run `python3 scripts/third-party-licenses.py` after changing dependencies.
 
 ### From source
 
@@ -183,3 +183,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 - Cameron Thomas, *It's Just a Phase – Exploring Synthesis With the Phase Vocoder* (ADC 2025)
 - [nih-plug](https://github.com/robbert-vdh/nih-plug) · [egui](https://github.com/emilk/egui) · [egui-baseview](https://github.com/BillyDM/egui-baseview) · [realfft](https://github.com/HEnquist/realfft) · [symphonia](https://github.com/pdeljanov/Symphonia)
 - J. Laroche & M. Dolson, *Improved phase vocoder time-scale modification of audio* (1999)
+
+## License
+
+Copyright (C) 2026 PV Synth contributors. GPL-3.0-or-later (version 3 or, at your option, any later version), without any warranty. See [LICENSE](LICENSE). What PV Synth is built with is in [THIRD_PARTY.md](THIRD_PARTY.md), and the full licence texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Both texts are inside each plugin, in `Contents/Resources`, from 0.2.1 on.

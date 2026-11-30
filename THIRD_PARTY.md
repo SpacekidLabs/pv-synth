@@ -1,0 +1,18 @@
+# Third-party components
+
+- NIH-plug: ISC. Pinned to de421011f41a6d10fc8c7a6084e4f4dee0143683. https://github.com/robbert-vdh/nih-plug
+- vst3-sys (selected by NIH-plug): GPL-3.0-or-later. This is why the plugins are distributed under the GPL. https://github.com/robbert-vdh/vst3-sys
+- egui: MIT or Apache-2.0. https://github.com/emilk/egui
+- egui-baseview: MIT, copyright Billy Messenger. Vendored in `vendor/egui-baseview/` with its licence and small changes marked `PVSYNTH patch`. https://github.com/BillyDM/egui-baseview
+- baseview: MIT or Apache-2.0. https://github.com/RustAudio/baseview
+- Symphonia (audio decoding): MPL-2.0, used unmodified. The source of the exact versions is on crates.io, and the repository is https://github.com/pdeljanov/Symphonia. The published 0.5 crates leave out the licence file, so its text is in `licenses/MPL-2.0.txt`.
+- RustFFT, RealFFT: MIT or Apache-2.0 (RustFFT), MIT (RealFFT). https://github.com/ejmahler/RustFFT, https://github.com/HEnquist/realfft
+
+The interface uses egui's bundled fonts:
+
+- Ubuntu Light: Ubuntu Font Licence 1.0
+- Noto Emoji: SIL Open Font License 1.1
+- Hack: MIT, with parts under the Bitstream Vera licence
+- emoji-icon-font: MIT
+
+These are the main components. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) lists every library compiled into the plugins, with the licence texts; `scripts/third-party-licenses.py` writes it. No proprietary graphics or font files are included.
