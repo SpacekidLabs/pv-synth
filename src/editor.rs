@@ -113,7 +113,7 @@ pub fn create(
         state,
         |ctx, _| apply_style(ctx),
         move |ctx, setter, st| {
-            draw(ctx, setter, &params, &shared, &|| executor.execute_background(Task::Load), st)
+            draw(ctx, setter, &params, &shared, &|| executor.execute_background(Task::Reload), st)
         },
     )
 }

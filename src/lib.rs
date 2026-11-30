@@ -287,8 +287,11 @@ impl Shared {
 }
 
 pub enum Task {
-    /// (Re)load the sample described by `PvParams::sample` at the current host rate.
+    /// Load the sample described by `PvParams::sample` at the current host rate, unless it's
+    /// already there (the host re-initialises plugins often).
     Load,
+    /// Load it again even if nothing looks changed: the user asked, and the file may be new.
+    Reload,
 }
 
 pub struct PvSynth {
@@ -346,7 +349,7 @@ impl Default for PvSynth {
 
 /// Decode, resample and analyse the configured sample, then hand it to the audio thread.
 /// Runs on a background thread (or synchronously from `initialize()` when restoring a project).
-fn run_load(shared: &Shared, params: &PvParams) {
+fn run_load(shared: &Shared, params: &PvParams, force: bool) {
     // Free whatever the audio thread has handed back.
     if let Ok(mut g) = shared.garbage.lock() {
         while g.pop().is_ok() {}
@@ -358,7 +361,7 @@ fn run_load(shared: &Shared, params: &PvParams) {
     };
     let host_sr = shared.host_sample_rate.load(Ordering::Relaxed);
     let key = (path.clone(), settings.fft_size, host_sr as u32);
-    if shared.loaded_key.lock().unwrap().as_ref() == Some(&key) {
+    if !force && shared.loaded_key.lock().unwrap().as_ref() == Some(&key) {
         return;
     }
 
@@ -475,7 +478,8 @@ impl Plugin for PvSynth {
         let shared = self.shared.clone();
         let params = self.params.clone();
         Box::new(move |task| match task {
-            Task::Load => run_load(&shared, &params),
+            Task::Load => run_load(&shared, &params, false),
+            Task::Reload => run_load(&shared, &params, true),
         })
     }
 
@@ -671,3 +675,77 @@ impl Vst3Plugin for PvSynth {
 
 nih_export_clap!(PvSynth);
 nih_export_vst3!(PvSynth);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temporary 16-bit mono WAV file, deleted when dropped.
+    struct TempWav(PathBuf);
+
+    impl TempWav {
+        fn new(name: &str, sine_hz: f32) -> Self {
+            let wav = Self(std::env::temp_dir().join(format!("pvsynth-{name}-{}.wav", std::process::id())));
+            wav.write(sine_hz);
+            wav
+        }
+
+        fn write(&self, sine_hz: f32) {
+            let data: Vec<u8> = (0..24_000)
+                .flat_map(|i| {
+                    let x = 0.5 * (std::f32::consts::TAU * sine_hz * i as f32 / 48_000.0).sin();
+                    ((x * 32_767.0) as i16).to_le_bytes()
+                })
+                .collect();
+            let mut wav = b"RIFF".to_vec();
+            wav.extend((36 + data.len() as u32).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend(1u16.to_le_bytes()); // PCM
+            wav.extend(1u16.to_le_bytes()); // channels
+            wav.extend(48_000u32.to_le_bytes());
+            wav.extend(96_000u32.to_le_bytes());
+            wav.extend(2u16.to_le_bytes()); // bytes per frame
+            wav.extend(16u16.to_le_bytes()); // bits
+            wav.extend(b"data");
+            wav.extend((data.len() as u32).to_le_bytes());
+            wav.extend(data);
+            std::fs::write(&self.0, wav).unwrap();
+        }
+
+        fn path(&self) -> String {
+            self.0.to_string_lossy().into()
+        }
+    }
+
+    impl Drop for TempWav {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Frequency of the loudest bin mid-sample.
+    fn loudest_hz(a: &Analysis) -> f32 {
+        let mags = a.mag(0, a.num_frames / 2);
+        let k = (0..a.num_bins).max_by(|&x, &y| mags[x].total_cmp(&mags[y])).unwrap();
+        k as f32 * a.sample_rate / a.fft_size as f32
+    }
+
+    #[test]
+    fn loading_an_edited_file_again_plays_the_new_audio() {
+        let mut plugin = PvSynth::default();
+        let (shared, params) = (plugin.shared.clone(), plugin.params.clone());
+        let wav = TempWav::new("edited", 1_000.0);
+        params.sample.write().unwrap().path = Some(wav.path());
+        run_load(&shared, &params, true);
+        assert!((loudest_hz(&plugin.from_loader.pop().unwrap()) - 1_000.0).abs() < 30.0);
+
+        wav.write(3_000.0);
+        // The host re-initialising changes nothing…
+        run_load(&shared, &params, false);
+        assert!(plugin.from_loader.pop().is_err());
+        // …but the user loading the file again does.
+        run_load(&shared, &params, true);
+        assert!((loudest_hz(&plugin.from_loader.pop().unwrap()) - 3_000.0).abs() < 30.0);
+    }
+}
