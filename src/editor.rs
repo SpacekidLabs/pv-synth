@@ -261,15 +261,28 @@ fn header(
         });
     });
 
-    let info = shared.info.lock().unwrap();
-    ui.add(
-        egui::Label::new(
-            RichText::new(&info.status)
-                .size(11.5)
-                .color(if info.error { Color32::LIGHT_RED } else { DIM }),
-        )
-        .truncate(),
-    );
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        let row = Vec2::new(ui.available_width(), 13.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            mini(ui, setter, &params.velocity_bright, "BRIGHT", VIOLET);
+            mini(ui, setter, &params.velocity_smear, "SMEAR", VIOLET);
+            mini(ui, setter, &params.velocity_start, "START", WARM);
+            ui.label(RichText::new("VELOCITY").size(10.5).strong().color(DIM));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let info = shared.info.lock().unwrap();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&info.status)
+                            .size(11.5)
+                            .color(if info.error { Color32::LIGHT_RED } else { DIM }),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    });
 }
 
 /// A row of mutually exclusive pill buttons. Returns the clicked index.

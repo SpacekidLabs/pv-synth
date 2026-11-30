@@ -16,6 +16,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting that preserves timbre. Includes attack/release, pitch bend and retrigger-at-position.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
+- **Velocity** can move a note's start, smear it or change its brightness, in either direction.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
 - **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
@@ -70,7 +71,7 @@ Keys are read by physical position, so Shift, Caps Lock and non-US layouts don't
 
 If your DAW has its own computer-keyboard MIDI mode (for example Ableton's), it may grab keys before the plugin does. Turn it off while playing PV Synth from the keyboard.
 
-You can also click or glide across the on-screen piano. Clicking lower on a key plays louder.
+You can also click or glide across the on-screen piano. Clicking lower on a key plays louder, and the velocity amounts work for both.
 
 ### Controls
 
@@ -93,6 +94,9 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | | Gain | Output level |
 | **Header** | Mode | NOTES or DRONE |
 | | FFT | 2048 (tighter in time) or 4096 (smoother, better for drones). Changing it re-analyses the sample |
+| **Velocity** | Start | Harder notes start later in the loop region; below zero, softer notes do. Needs Retrigger |
+| | Smear | Harder notes are more smeared; below zero, softer notes are |
+| | Bright | Harder notes are brighter and softer ones darker; below zero, the other way round |
 | *(Retrigger)* | | On by default: each note starts its own playhead at Position. Off: notes follow the shared playhead. Automatable in your DAW; not shown in the GUI |
 
 On the waveform:

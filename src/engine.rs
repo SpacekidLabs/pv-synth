@@ -19,6 +19,10 @@ pub const MAX_VOICES: usize = 8;
 const DRONE_NOTE: u8 = 255;
 /// Fade for voices that are cut off (stolen, choked) and for the drone's start.
 const FADE_SECONDS: f32 = 0.005;
+/// Steepest velocity brightness, in dB per octave around a pivot, and its limit in dB.
+const TILT_DB_PER_OCTAVE: f32 = 6.0;
+const TILT_PIVOT_HZ: f32 = 1_000.0;
+const TILT_MAX_DB: f32 = 24.0;
 
 /// Per-hop control values (read from plugin parameters once per block).
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +44,17 @@ pub struct HopParams {
     pub loop_start: f32,
     pub loop_end: f32,
     pub loop_mode: LoopMode,
+    /// What velocity does to a new note, each -1..1; see [`by_velocity`].
+    pub velocity_start: f32,
+    pub velocity_smear: f32,
+    pub velocity_bright: f32,
+}
+
+/// The share of an effect a note gets: for a positive amount harder notes get more of it, for a
+/// negative one softer notes do.
+fn by_velocity(amount: f32, velocity: f32) -> f32 {
+    let v = velocity.clamp(0.0, 1.0);
+    if amount >= 0.0 { amount * v } else { -amount * (1.0 - v) }
 }
 
 impl Default for HopParams {
@@ -55,6 +70,9 @@ impl Default for HopParams {
             loop_start: 0.0,
             loop_end: 1.0,
             loop_mode: LoopMode::Loop,
+            velocity_start: 0.0,
+            velocity_smear: 0.0,
+            velocity_bright: 0.0,
         }
     }
 }
@@ -180,6 +198,11 @@ struct Voice {
     ratio: f32,
     /// Further ratio from the MTS-ESP master, kept up to date while the voice sounds.
     tune: f32,
+    /// Incoherence added by velocity.
+    smear: f32,
+    /// Gain per bin, if velocity tilts this note's spectrum.
+    tilt: Vec<f32>,
+    tilted: bool,
     /// Follow the engine's free-running master playhead instead of owning one.
     follow_master: bool,
     head: Head,
@@ -208,6 +231,9 @@ impl Voice {
             env: 0.0,
             ratio: 1.0,
             tune: 1.0,
+            smear: 0.0,
+            tilt: vec![1.0; bins],
+            tilted: false,
             follow_master: false,
             head: Head::default(),
             ending: None,
@@ -607,6 +633,11 @@ impl Engine {
         }
         self.master.settle(p, loop_len);
         let master = self.master;
+        let Some((bins, bin_hz)) =
+            self.analysis.as_ref().map(|a| (a.num_bins, a.sample_rate / a.fft_size as f32))
+        else {
+            return;
+        };
         let v = &mut self.voices[idx];
         v.clear_dsp();
         v.active = true;
@@ -619,10 +650,29 @@ impl Engine {
         v.env = 0.0;
         v.ratio = ratio;
         v.tune = tune;
+        // The drone has no velocity.
+        let vel = |amount: f32| if note == DRONE_NOTE { 0.0 } else { by_velocity(amount, velocity) };
+        v.smear = vel(p.velocity_smear);
+        // Brightness pivots around the middle velocity, so it needs no offset.
+        let tilt = if note == DRONE_NOTE { 0.0 } else { p.velocity_bright * (2.0 * velocity - 1.0) };
+        v.tilted = tilt != 0.0;
+        if v.tilted {
+            for (k, gain) in v.tilt[..bins].iter_mut().enumerate() {
+                let octaves = (k.max(1) as f32 * bin_hz / TILT_PIVOT_HZ).log2();
+                let db = (tilt * TILT_DB_PER_OCTAVE * octaves).clamp(-TILT_MAX_DB, TILT_MAX_DB);
+                *gain = 10f32.powf(db / 20.0);
+            }
+        }
         v.follow_master = start.is_none();
         v.head = match start {
             Some(s) => {
                 let mut head = Head::at(s.clamp(0.0, 1.0) as f64 * loop_len);
+                let later = vel(p.velocity_start);
+                if later > 0.0 {
+                    let (lo, hi) = p.region(loop_len);
+                    let pos = head.pos.clamp(lo, hi);
+                    head.pos = pos + later as f64 * (hi - pos);
+                }
                 head.settle(p, loop_len);
                 head
             }
@@ -791,7 +841,8 @@ impl Engine {
         // One set of random numbers per hop, shared by both channels so the stereo image
         // stays put while the phases wander.
         let need_noise = p.noise_threshold > 0.0;
-        let need_incoh = p.incoherence > 0.0;
+        let incoherence = (p.incoherence + v.smear).min(1.0);
+        let need_incoh = incoherence > 0.0;
         for k in 0..bins {
             s.rand_noise[k] = if need_noise { s.rand_bipolar() } else { 0.0 };
             s.rand_incoh[k] = if need_incoh { s.rand_bipolar() } else { 0.0 };
@@ -882,9 +933,10 @@ impl Engine {
                     phase[t] = s.rand_noise[t] * PI;
                 }
                 if need_incoh {
-                    phase[t] = stft::princarg(phase[t] + p.incoherence * s.rand_incoh[t] * PI);
+                    phase[t] = stft::princarg(phase[t] + incoherence * s.rand_incoh[t] * PI);
                 }
-                s.spectrum[t] = stft::from_polar(s.map_mag[t], phase[t]);
+                let gain = if v.tilted { v.tilt[t] } else { 1.0 };
+                s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
             }
 
             // --- 7. IFFT, synthesis window, overlap-add ---
@@ -1247,6 +1299,113 @@ mod tests {
                 assert!((hz - 440.0 * 2f32.powf(fine / 1200.0)).abs() < 1.6, "{fine}: {hz}");
             }
         }
+    }
+
+    /// A note at `velocity`, scaled back to full level.
+    fn note_at(e: &mut Engine, velocity: f32, p: &HopParams) -> Vec<f32> {
+        e.reset();
+        e.note_on(60, 0, None, velocity, 1.0, Some(0.5), p);
+        (0..40_000).map(|_| e.next_frame(p, &EnvParams::INSTANT)[0] / velocity).collect()
+    }
+
+    #[test]
+    fn velocity_moves_the_start_position_both_ways() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+        let mut p = params(1.0, true);
+        (p.loop_start, p.loop_end) = (0.2, 0.8);
+        let mut start = |amount: f32, velocity: f32| {
+            p.velocity_start = amount;
+            e.reset();
+            e.note_on(60, 0, None, velocity, 1.0, Some(0.4), &p);
+            let mut pos = [0.0; MAX_VOICES];
+            e.voice_positions(&mut pos);
+            pos[0]
+        };
+        for (amount, velocity, expected) in [
+            (0.0, 0.1, 0.4),
+            (0.0, 1.0, 0.4),
+            (1.0, 0.25, 0.5),
+            (1.0, 1.0, 0.8),
+            (0.5, 0.5, 0.5),
+            (-1.0, 1.0, 0.4),
+            (-1.0, 0.25, 0.7),
+            (-0.5, 0.5, 0.5),
+        ] {
+            let got = start(amount, velocity);
+            assert!((got - expected).abs() < 1e-4, "{amount} at {velocity}: {got}");
+        }
+    }
+
+    #[test]
+    fn velocity_smears_both_ways() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+        let mut p = params(1.0, true);
+        // Distance from a steady sine: the spread of the level over time.
+        let mut wobble = |amount: f32, velocity: f32| {
+            p.velocity_smear = amount;
+            let out = note_at(&mut e, velocity, &p);
+            let levels: Vec<f32> = out[4_096..].chunks(1_024).map(rms).collect();
+            let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+            (levels.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / levels.len() as f32).sqrt() / mean
+        };
+        assert!(wobble(0.0, 1.0) < 0.02 && wobble(0.0, 0.1) < 0.02);
+        assert!(wobble(1.0, 1.0) > 0.15 && wobble(1.0, 0.01) < 0.05);
+        assert!(wobble(-1.0, 0.05) > 0.15 && wobble(-1.0, 1.0) < 0.02);
+    }
+
+    #[test]
+    fn velocity_tilts_the_spectrum_both_ways() {
+        let sr = 48_000.0;
+        // 500 Hz and 4 kHz: three octaves apart.
+        let sig = sine(500.0, sr, 96_000).iter().zip(sine(4_000.0, sr, 96_000)).map(|(a, b)| a + b).collect();
+        let mut e = engine_with(sig, 4096, sr);
+        let mut p = params(1.0, true);
+        let mut tilt_db = |amount: f32, velocity: f32| {
+            p.velocity_bright = amount;
+            let out = note_at(&mut e, velocity, &p);
+            let level = |hz: f32| {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, x) in out[8_000..32_000].iter().enumerate() {
+                    let th = TAU * hz * i as f32 / sr;
+                    re += x * th.cos();
+                    im += x * th.sin();
+                }
+                (re * re + im * im).sqrt()
+            };
+            20.0 * (level(4_000.0) / level(500.0)).log10()
+        };
+        for (amount, velocity, expected) in [
+            (0.0, 1.0, 0.0),
+            (1.0, 1.0, 18.0),
+            (1.0, 0.5, 0.0),
+            (1.0, 0.25, -9.0),
+            (-1.0, 1.0, -18.0),
+            (-0.5, 0.25, 4.5),
+        ] {
+            let got = tilt_db(amount, velocity);
+            assert!((got - expected).abs() < 1.0, "{amount} at {velocity}: {got} dB");
+        }
+    }
+
+    #[test]
+    fn notes_keep_their_velocity_settings() {
+        let sr = 48_000.0;
+        let sig = sine(500.0, sr, 96_000).iter().zip(sine(4_000.0, sr, 96_000)).map(|(a, b)| a + b).collect();
+        let mut e = engine_with(sig, 2048, sr);
+        let mut p = params(1.0, true);
+        (p.velocity_bright, p.velocity_smear) = (1.0, 0.5);
+        let alone = note_at(&mut e, 0.9, &p);
+        // The same, but with the amounts turned around while it sounds.
+        let analysis = e.analysis.take().unwrap();
+        let mut e = Engine::new();
+        e.set_analysis(analysis);
+        e.note_on(60, 0, None, 0.9, 1.0, Some(0.5), &p);
+        (p.velocity_bright, p.velocity_smear, p.velocity_start) = (-1.0, 0.0, 1.0);
+        let turned: Vec<f32> =
+            (0..40_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0] / 0.9).collect();
+        assert!(alone == turned);
     }
 
     #[test]

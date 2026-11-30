@@ -126,6 +126,12 @@ pub struct PvParams {
     pub loop_mode: EnumParam<LoopMode>,
     #[id = "fine"]
     pub fine: FloatParam,
+    #[id = "vel_start"]
+    pub velocity_start: FloatParam,
+    #[id = "vel_smear"]
+    pub velocity_smear: FloatParam,
+    #[id = "vel_bright"]
+    pub velocity_bright: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -166,6 +172,15 @@ fn position_param(name: &str, default: f32) -> FloatParam {
         .with_string_to_value(formatters::s2v_f32_percentage())
 }
 
+/// An amount from -100 % to +100 %.
+fn bipolar_param(name: &str, default: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min: -1.0, max: 1.0 })
+        .with_step_size(0.01)
+        .with_unit(" %")
+        .with_value_to_string(Arc::new(|v| format!("{:+.0}", v * 100.0)))
+        .with_string_to_value(formatters::s2v_f32_percentage())
+}
+
 /// Initial parameter values. `PvParams::default()` uses `ParamDefaults::default()`; the README
 /// screenshot renderer builds other looks from it (nih-plug has no public way to set a
 /// parameter outside a host).
@@ -189,6 +204,9 @@ pub(crate) struct ParamDefaults {
     pub loop_end: f32,
     pub loop_mode: LoopMode,
     pub fine_cents: f32,
+    pub velocity_start: f32,
+    pub velocity_smear: f32,
+    pub velocity_bright: f32,
 }
 
 impl Default for ParamDefaults {
@@ -212,6 +230,9 @@ impl Default for ParamDefaults {
             loop_end: 1.0,
             loop_mode: LoopMode::Loop,
             fine_cents: 0.0,
+            velocity_start: 0.0,
+            velocity_smear: 0.0,
+            velocity_bright: 0.0,
         }
     }
 }
@@ -300,6 +321,9 @@ impl PvParams {
             .with_step_size(0.1)
             .with_unit(" ct")
             .with_value_to_string(Arc::new(|v| format!("{v:+.1}"))),
+            velocity_start: bipolar_param("Velocity to Start", d.velocity_start),
+            velocity_smear: bipolar_param("Velocity to Smear", d.velocity_smear),
+            velocity_bright: bipolar_param("Velocity to Brightness", d.velocity_bright),
         }
     }
 }
@@ -666,6 +690,9 @@ impl Plugin for PvSynth {
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),
+            velocity_start: self.params.velocity_start.value(),
+            velocity_smear: self.params.velocity_smear.value(),
+            velocity_bright: self.params.velocity_bright.value(),
         };
 
         let env = EnvParams::from_ms(
