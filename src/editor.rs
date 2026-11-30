@@ -7,7 +7,7 @@
 //! back to the host, so DAW transport and save shortcuts keep working.
 
 use crate::{
-    is_audio_file, GuiNote, LoopMode, PlayMode, PvParams, PvSynth, Shared, Task, ALL_NOTES_OFF,
+    gesture, is_audio_file, GuiNote, LoopMode, PlayMode, PvParams, PvSynth, Shared, Task, ALL_NOTES_OFF,
     AUDIO_EXTENSIONS,
 };
 use nih_plug::prelude::*;
@@ -77,6 +77,8 @@ pub struct EditorState {
     /// Physical key -> the note it started (so octave changes mid-press still release correctly).
     held_keys: Vec<(Key, u8)>,
     mouse_note: Option<u8>,
+    /// The scrub being recorded, as (seconds, position).
+    recording: Vec<(f64, f32)>,
 }
 
 impl EditorState {
@@ -107,7 +109,9 @@ pub fn create(
         velocity: 0.8,
         held_keys: Vec::with_capacity(16),
         mouse_note: None,
+        recording: Vec::new(),
     };
+    shared.gesture_armed.store(false, Ordering::Relaxed);
     create_egui_editor(
         params.editor_state.clone(),
         state,
@@ -159,10 +163,13 @@ fn draw(
         .show(ctx, |ui| {
             header(ui, setter, params, shared, load);
             ui.add_space(6.0);
-            waveform(ui, setter, params, shared);
+            waveform(ui, setter, params, shared, st);
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
-                section(ui, "TIME", |_| {}, |ui| {
+                let spread = |ui: &mut egui::Ui| {
+                    mini(ui, setter, &params.spread, "SPREAD", VIOLET);
+                };
+                section(ui, "TIME", spread, |ui| {
                     knob(ui, setter, &params.position, "POSITION", WARM, false);
                     knob(ui, setter, &params.speed, "SPEED", ICE, true);
                     ui.vertical(|ui| {
@@ -235,6 +242,10 @@ fn header(
         if loading {
             ui.spinner();
         }
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            gesture_controls(ui, setter, params, shared);
+        });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let current = params.sample.read().unwrap().fft_size;
@@ -286,6 +297,56 @@ fn header(
     });
 }
 
+/// Record a scrub, switch it on and set its length.
+fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+    ui.add_space(6.0);
+    let armed = shared.gesture_armed.load(Ordering::Relaxed);
+    if small_button(ui, "⏺ REC", armed, Color32::LIGHT_RED)
+        .on_hover_text_at_pointer("Record a gesture\nThen drag across the waveform and let go")
+        .clicked()
+    {
+        shared.gesture_armed.store(!armed, Ordering::Relaxed);
+    }
+    if params.gesture_path.read().unwrap().points().is_none() {
+        return;
+    }
+    let on = params.gesture.value();
+    if small_button(ui, "GESTURE", on, VIOLET)
+        .on_hover_text_at_pointer("Notes and the drone follow the recorded gesture")
+        .clicked()
+    {
+        set(setter, &params.gesture, !on);
+    }
+    let synced = params.gesture_sync.value();
+    let unit = RichText::new(if synced { "SYNC" } else { "FREE" }).size(10.0).color(DIM);
+    if ui
+        .add(egui::Label::new(unit).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text_at_pointer("Length of the gesture in beats (sync) or seconds (free)\nClick to switch")
+        .clicked()
+    {
+        set(setter, &params.gesture_sync, !synced);
+    }
+    if synced {
+        mini(ui, setter, &params.gesture_beats, "", VIOLET);
+    } else {
+        mini(ui, setter, &params.gesture_seconds, "", VIOLET);
+    }
+}
+
+fn small_button(ui: &mut egui::Ui, label: &str, on: bool, color: Color32) -> egui::Response {
+    let text = RichText::new(label)
+        .size(11.0)
+        .strong()
+        .color(if on { BG } else { DIM });
+    ui.add(
+        egui::Button::new(text)
+            .fill(if on { color } else { PANEL })
+            .stroke(Stroke::new(1.0, if on { color } else { EDGE }))
+            .corner_radius(CornerRadius::same(4)),
+    )
+}
+
 /// A row of mutually exclusive pill buttons. Returns the clicked index.
 fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool) -> Option<usize> {
     let mut clicked = None;
@@ -313,7 +374,13 @@ fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool)
 // Waveform
 // ---------------------------------------------------------------------------------------------
 
-fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+fn waveform(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter,
+    params: &PvParams,
+    shared: &Shared,
+    st: &mut EditorState,
+) {
     let size = Vec2::new(ui.available_width(), 172.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -441,6 +508,30 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
         }
     }
 
+    // The gesture: time runs downwards.
+    let curve = |points: &mut dyn Iterator<Item = (f32, f32)>| -> Vec<Pos2> {
+        points
+            .map(|(pos, t)| Pos2::new(x_at(pos), wave.top() + wave.height() * t))
+            .collect()
+    };
+    let shown = if st.recording.len() > 1 {
+        let start = st.recording[0].0;
+        let seconds = (st.recording[st.recording.len() - 1].0 - start).max(1e-3);
+        Some(curve(&mut st.recording.iter().map(|&(t, pos)| (pos, ((t - start) / seconds) as f32))))
+    } else if params.gesture.value() {
+        let path = params.gesture_path.read().unwrap();
+        path.points().map(|points| {
+            let (lo, hi) = (loop_a.min(loop_b), loop_a.max(loop_b));
+            let last = (points.len() - 1) as f32;
+            curve(&mut points.iter().enumerate().map(|(i, p)| (lo + (hi - lo) * p, i as f32 / last)))
+        })
+    } else {
+        None
+    };
+    if let Some(points) = shown {
+        painter.add(PathShape::line(points, Stroke::new(1.5, VIOLET)));
+    }
+
     // Position marker (where retriggered notes start).
     let px = x_at(params.position.value());
     painter.line_segment(
@@ -503,9 +594,10 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     // Drag a handle above the waveform to set the loop region; anywhere else, click or drag to
     // scrub (sets Position).
     let to_norm = |p: Pos2| ((p.x - wave.left()) / wave.width()).clamp(0.0, 1.0);
+    let armed = shared.gesture_armed.load(Ordering::Relaxed);
     let handle = |p: Pos2| -> Option<&FloatParam> {
         let (da, db) = ((p.x - x_at(loop_a)).abs(), (p.x - x_at(loop_b)).abs());
-        if p.y > wave.top() || da.min(db) > 10.0 {
+        if armed || p.y > wave.top() || da.min(db) > 10.0 {
             None
         } else if da < db || (da == db && p.x < x_at(loop_a)) {
             Some(&params.loop_start)
@@ -540,6 +632,26 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     }
     if response.drag_stopped() {
         setter.end_set_parameter(dragging);
+    }
+    // While armed, the press, its movement and the release are the gesture.
+    if armed && response.is_pointer_button_down_on() {
+        if let Some(p) = response.interact_pointer_pos() {
+            st.recording.push((ui.input(|i| i.time), to_norm(p)));
+        }
+    } else if !st.recording.is_empty() {
+        let drag = std::mem::take(&mut st.recording);
+        if let Some(r) = gesture::record(&drag) {
+            shared.publish_path(&r.path);
+            *params.gesture_path.write().unwrap() = r.path;
+            // The path fills the loop region.
+            set(setter, &params.loop_start, r.low);
+            set(setter, &params.loop_end, r.high);
+            let beats = r.seconds * shared.tempo.load(Ordering::Relaxed) / 60.0;
+            set(setter, &params.gesture_beats, ((beats * 4.0).round() / 4.0).clamp(0.25, 64.0));
+            set(setter, &params.gesture_seconds, r.seconds.clamp(0.05, 60.0));
+            set(setter, &params.gesture, true);
+            shared.gesture_armed.store(false, Ordering::Relaxed);
+        }
     }
     if response.clicked() {
         if let Some(p) = response.interact_pointer_pos().filter(|&p| handle(p).is_none()) {
@@ -670,7 +782,7 @@ fn mini<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
     let width = |text: &str, font: &FontId| {
         ui.fonts(|f| f.layout_no_wrap(text.into(), font.clone(), TEXT).size().x)
     };
-    let label_w = width(label, &label_font) + 5.0;
+    let label_w = if label.is_empty() { 0.0 } else { width(label, &label_font) + 5.0 };
     let value_w = width("0", &value_font) * widest[0].max(widest[1]).max(value.chars().count()) as f32;
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(label_w + value_w, 12.0), Sense::click_and_drag());
@@ -1040,8 +1152,15 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
             }
             ui.add_space(10.0);
             let retrig = params.retrigger.value();
+            let gesture =
+                params.gesture.value() && params.gesture_path.read().unwrap().points().is_some();
+            let start = match (retrig, gesture) {
+                (false, _) => "notes follow the playhead",
+                (true, true) => "notes follow the gesture",
+                (true, false) => "notes start at the orange marker",
+            };
             ui.label(
-                RichText::new(if retrig { "notes start at the orange marker" } else { "notes follow the playhead" })
+                RichText::new(start)
                     .size(11.0)
                     .color(FAINT),
             );

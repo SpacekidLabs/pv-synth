@@ -15,6 +15,7 @@ pub mod analysis;
 pub mod editor;
 pub mod embed;
 pub mod engine;
+pub mod gesture;
 pub mod loader;
 pub mod pitch;
 pub mod stft;
@@ -24,13 +25,16 @@ use analysis::Analysis;
 use atomic_float::AtomicF32;
 use embed::EmbeddedAudio;
 use engine::{Engine, EnvParams, HopParams, MAX_VOICES};
+use gesture::{BeatClock, PATH_POINTS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+/// For hosts that don't say.
+const DEFAULT_TEMPO: f32 = 120.0;
 const OVERVIEW_BUCKETS: usize = 1200;
 const AUDIO_EXTENSIONS: [&str; 6] = ["wav", "flac", "aif", "aiff", "mp3", "ogg"];
 
@@ -88,6 +92,8 @@ pub struct PvParams {
     editor_state: Arc<EguiState>,
     #[persist = "sample"]
     pub sample: Arc<RwLock<SampleSettings>>,
+    #[persist = "gesture"]
+    pub gesture_path: Arc<RwLock<gesture::Path>>,
 
     #[id = "position"]
     pub position: FloatParam,
@@ -134,6 +140,16 @@ pub struct PvParams {
     pub velocity_bright: FloatParam,
     #[id = "formant"]
     pub formant: FloatParam,
+    #[id = "gesture"]
+    pub gesture: BoolParam,
+    #[id = "gesture_sync"]
+    pub gesture_sync: BoolParam,
+    #[id = "gesture_beats"]
+    pub gesture_beats: FloatParam,
+    #[id = "gesture_secs"]
+    pub gesture_seconds: FloatParam,
+    #[id = "spread"]
+    pub spread: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -210,6 +226,11 @@ pub(crate) struct ParamDefaults {
     pub velocity_smear: f32,
     pub velocity_bright: f32,
     pub formant: f32,
+    pub gesture: bool,
+    pub gesture_sync: bool,
+    pub gesture_beats: f32,
+    pub gesture_seconds: f32,
+    pub spread: f32,
 }
 
 impl Default for ParamDefaults {
@@ -237,6 +258,11 @@ impl Default for ParamDefaults {
             velocity_smear: 0.0,
             velocity_bright: 0.0,
             formant: 0.0,
+            gesture: false,
+            gesture_sync: false,
+            gesture_beats: 4.0,
+            gesture_seconds: 2.0,
+            spread: 0.0,
         }
     }
 }
@@ -252,6 +278,7 @@ impl PvParams {
         Self {
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
+            gesture_path: Arc::new(RwLock::new(gesture::Path::default())),
 
             position: position_param("Position", d.position),
             speed: FloatParam::new("Speed", d.speed, FloatRange::Linear { min: -4.0, max: 4.0 })
@@ -328,6 +355,33 @@ impl PvParams {
             velocity_start: bipolar_param("Velocity to Start", d.velocity_start),
             velocity_smear: bipolar_param("Velocity to Smear", d.velocity_smear),
             velocity_bright: bipolar_param("Velocity to Brightness", d.velocity_bright),
+            gesture: BoolParam::new("Gesture", d.gesture),
+            gesture_sync: BoolParam::new("Gesture Sync", d.gesture_sync)
+                .with_value_to_string(Arc::new(|v| if v { "Beats" } else { "Seconds" }.into()))
+                .with_string_to_value(Arc::new(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "beats" => Some(true),
+                    "seconds" => Some(false),
+                    _ => None,
+                })),
+            gesture_beats: FloatParam::new(
+                "Gesture Length (Beats)",
+                d.gesture_beats,
+                FloatRange::Skewed { min: 0.25, max: 64.0, factor: FloatRange::skew_factor(-2.0) },
+            )
+            .with_step_size(0.25)
+            .with_unit(" beats")
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            gesture_seconds: FloatParam::new(
+                "Gesture Length (Seconds)",
+                d.gesture_seconds,
+                FloatRange::Skewed { min: 0.05, max: 60.0, factor: FloatRange::skew_factor(-2.0) },
+            )
+            .with_unit(" s")
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            spread: FloatParam::new("Spread", d.spread, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_unit(" %")
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage()),
             formant: FloatParam::new("Formant", d.formant, FloatRange::Linear { min: -24.0, max: 24.0 })
                 .with_step_size(0.01)
                 .with_unit(" st")
@@ -361,6 +415,14 @@ pub struct Shared {
     pub active_voices: AtomicUsize,
     /// Notes are tuned by an MTS-ESP master.
     pub mts_connected: AtomicBool,
+    /// The recorded scrub on its way to the audio thread; `path_version` goes up with every new
+    /// one, 0 is none.
+    path: [AtomicF32; PATH_POINTS],
+    path_version: AtomicU32,
+    /// A scrub is about to be recorded, or being recorded: the gesture rests so it can be heard.
+    pub gesture_armed: AtomicBool,
+    /// The host's tempo.
+    pub tempo: AtomicF32,
     /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
     gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
@@ -392,6 +454,16 @@ impl Shared {
         }
     }
 
+    /// Hand a recorded scrub to the audio thread.
+    pub fn publish_path(&self, path: &gesture::Path) {
+        if let Some(points) = path.points() {
+            for (slot, p) in self.path.iter().zip(points) {
+                slot.store(*p, Ordering::Relaxed);
+            }
+            self.path_version.fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub fn is_note_held(&self, note: u8) -> bool {
         note < 128
             && self.held_notes[(note / 64) as usize].load(Ordering::Relaxed) & (1u64 << (note % 64))
@@ -415,6 +487,10 @@ pub struct PvSynth {
     to_garbage: rtrb::Producer<Box<Analysis>>,
     from_gui: rtrb::Consumer<GuiNote>,
     last_position: f32,
+    path_version: u32,
+    beat_clock: BeatClock,
+    /// Gesture length the beat clock was started with.
+    beat_length: f32,
     sample_rate: f32,
     /// Last pitch-bend wheel value in -1..1 (re-scaled whenever the bend range changes).
     bend: f32,
@@ -441,6 +517,10 @@ impl Default for PvSynth {
                 held_notes: [AtomicU64::new(0), AtomicU64::new(0)],
                 active_voices: AtomicUsize::new(0),
                 mts_connected: AtomicBool::new(false),
+                path: std::array::from_fn(|_| AtomicF32::new(0.0)),
+                path_version: AtomicU32::new(0),
+                gesture_armed: AtomicBool::new(false),
+                tempo: AtomicF32::new(DEFAULT_TEMPO),
                 gui_notes: Mutex::new(gui_notes),
                 info: Mutex::new(SampleInfo {
                     status: "No sample loaded".into(),
@@ -456,6 +536,9 @@ impl Default for PvSynth {
             to_garbage,
             from_gui,
             last_position: f32::NAN,
+            path_version: 0,
+            beat_clock: BeatClock::default(),
+            beat_length: 0.0,
             sample_rate: 48_000.0,
             bend: 0.0,
         }
@@ -653,6 +736,7 @@ impl Plugin for PvSynth {
         // Restoring a project (or a sample-rate change): load synchronously so offline bounces
         // have the sample from the very first block. `run_load` skips work if nothing changed.
         context.execute(Task::Load);
+        self.shared.publish_path(&self.params.gesture_path.read().unwrap());
         true
     }
 
@@ -687,6 +771,44 @@ impl Plugin for PvSynth {
             self.last_position = pos;
         }
 
+        // A newly recorded scrub, or one from the project.
+        let version = self.shared.path_version.load(Ordering::Acquire);
+        if version != self.path_version {
+            self.path_version = version;
+            let points = std::array::from_fn(|i| self.shared.path[i].load(Ordering::Relaxed));
+            self.engine.set_path(&points);
+        }
+        let armed = self.params.editor_state.is_open()
+            && self.shared.gesture_armed.load(Ordering::Relaxed);
+        let transport = context.transport();
+        let tempo = transport.tempo.filter(|t| *t > 0.0).unwrap_or(DEFAULT_TEMPO as f64);
+        self.shared.tempo.store(tempo as f32, Ordering::Relaxed);
+        let beats_per_sample = tempo / 60.0 / self.sample_rate as f64;
+        let synced = self.params.gesture_sync.value();
+        let gesture_rate = if synced {
+            beats_per_sample / self.params.gesture_beats.value() as f64
+        } else {
+            1.0 / (self.params.gesture_seconds.value() as f64 * self.sample_rate as f64)
+        };
+        let gesture = self.params.gesture.value() && !armed;
+        // Keep the shared playhead on the host's beats. Notes run from where they start.
+        let beats = (gesture && synced && transport.playing)
+            .then(|| transport.pos_beats())
+            .flatten();
+        let block_beats = buffer.samples() as f64 * beats_per_sample;
+        let length = self.params.gesture_beats.value();
+        if length != self.beat_length {
+            self.beat_length = length;
+            self.beat_clock = BeatClock::default();
+        }
+        if let Some(beats) = self.beat_clock.jumped_to(beats, block_beats) {
+            let phase = match self.params.loop_mode.value() {
+                LoopMode::OneShot => 0.0,
+                _ => beats * (self.params.speed.value() / length) as f64,
+            };
+            self.engine.set_master_phase(phase);
+        }
+
         let hop = HopParams {
             speed: self.params.speed.value(),
             freeze: self.params.freeze.value(),
@@ -696,6 +818,9 @@ impl Plugin for PvSynth {
             drone_pitch: self.params.drone_pitch.value(),
             fine: self.params.fine.value(),
             formant: self.params.formant.value(),
+            gesture,
+            gesture_rate,
+            spread: self.params.spread.value(),
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),
@@ -936,6 +1061,23 @@ mod tests {
         assert!((pitch - 58.04).abs() < 0.02, "{pitch}");
         assert_eq!(plugin.params.root_note.value(), 60);
         assert_eq!(plugin.params.fine.value(), 0.0);
+    }
+
+    #[test]
+    fn the_gesture_is_saved_with_the_project() {
+        let plugin = PvSynth::default();
+        let drag: Vec<(f64, f32)> = (0..50).map(|i| (i as f64 * 0.02, 0.3 + (i as f32 * 0.2).sin() * 0.2)).collect();
+        let path = gesture::record(&drag).unwrap().path;
+        *plugin.params.gesture_path.write().unwrap() = path.clone();
+        let other = reopened(&plugin);
+        assert_eq!(*other.params.gesture_path.read().unwrap(), path);
+        other.shared.publish_path(&other.params.gesture_path.read().unwrap());
+        assert_eq!(other.shared.path_version.load(Ordering::Relaxed), 1);
+        assert_eq!(other.shared.path[100].load(Ordering::Relaxed), path.points().unwrap()[100]);
+        // Projects from before have none.
+        let old = reopened(&PvSynth::default());
+        old.shared.publish_path(&old.params.gesture_path.read().unwrap());
+        assert_eq!(old.shared.path_version.load(Ordering::Relaxed), 0);
     }
 
     #[test]

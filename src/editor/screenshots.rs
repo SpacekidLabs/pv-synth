@@ -125,6 +125,9 @@ fn render_readme_screenshots() {
                 loop_start: 0.16,
                 loop_end: 0.86,
                 loop_mode: LoopMode::PingPong,
+                gesture: true,
+                gesture_sync: true,
+                spread: 0.3,
                 attack_ms: 40.0,
                 release_ms: 1200.0,
                 ..Default::default()
@@ -186,6 +189,15 @@ fn render_readme_screenshots() {
         shared.active_voices.store(scene.voices.len(), Ordering::Relaxed);
 
         let params = PvParams::from_defaults(scene.defaults);
+        if scene.defaults.gesture {
+            let drag: Vec<(f64, f32)> = (0..200)
+                .map(|i| {
+                    let t = i as f32 / 199.0;
+                    (t as f64 * 4.0, 0.5 + 0.3 * t * (t * 13.0).sin() - 0.2 * (1.0 - t))
+                })
+                .collect();
+            *params.gesture_path.write().unwrap() = gesture::record(&drag).unwrap().path;
+        }
         let image = render(&params, &shared, scene);
         let path = out_dir.join(scene.file);
         write_png(&path, &image);
@@ -240,6 +252,7 @@ fn new_state() -> EditorState {
         velocity: 0.8,
         held_keys: Vec::new(),
         mouse_note: None,
+        recording: Vec::new(),
     }
 }
 
@@ -264,6 +277,45 @@ fn dragging_the_waveform_moves_the_handles_or_the_position() {
         assert!(!sets.is_empty() && sets.iter().all(|(p, _)| *p == expected), "{from} -> {to}: {sets:?}");
         assert!((sets[sets.len() - 1].1 - to).abs() < 0.01, "{from} -> {to}: {sets:?}");
     }
+}
+
+#[test]
+fn a_drag_while_armed_becomes_the_gesture() {
+    let plugin = loaded_plugin();
+    let shared = &plugin.shared;
+    let params = PvParams::default();
+    let mut state = new_state();
+    let x = |t: f32| Pos2::new(18.0 + 844.0 * t, 150.0);
+    let path: Vec<Pos2> = [0.3, 0.4, 0.5, 0.6, 0.5, 0.4].map(x).to_vec();
+    let last_of = |sets: &[(ParamPtr, f32)], p: ParamPtr| sets.iter().rfind(|s| s.0 == p).map(|s| s.1);
+
+    // Not armed: only Position moves.
+    let sets = drag(&params, shared, &mut state, &path);
+    assert!(sets.iter().all(|s| s.0 == params.position.as_ptr()));
+    assert!(params.gesture_path.read().unwrap().points().is_none());
+
+    // A plain click while armed records nothing and stays armed.
+    shared.gesture_armed.store(true, Ordering::Relaxed);
+    drag(&params, shared, &mut state, &[x(0.5)]);
+    assert!(shared.gesture_armed.load(Ordering::Relaxed));
+    assert!(params.gesture_path.read().unwrap().points().is_none());
+
+    // The frames are 0.1 s apart, and the press holds still for one more.
+    let sets = drag(&params, shared, &mut state, &path);
+    assert!(!shared.gesture_armed.load(Ordering::Relaxed));
+    assert_eq!(shared.path_version.load(Ordering::Relaxed), 1);
+    let stored = params.gesture_path.read().unwrap().clone();
+    let points = stored.points().unwrap();
+    assert!(points[0] == 0.0 && points.iter().any(|p| *p > 0.98) && (points[255] - 1.0 / 3.0).abs() < 0.02);
+    let start = last_of(&sets, params.loop_start.as_ptr()).unwrap();
+    let end = last_of(&sets, params.loop_end.as_ptr()).unwrap();
+    assert!((start - 0.3).abs() < 0.01 && (end - 0.6).abs() < 0.01, "{start} {end}");
+    assert_eq!(last_of(&sets, params.gesture.as_ptr()), Some(1.0));
+    let seconds = params.gesture_seconds.preview_plain(last_of(&sets, params.gesture_seconds.as_ptr()).unwrap());
+    let beats = params.gesture_beats.preview_plain(last_of(&sets, params.gesture_beats.as_ptr()).unwrap());
+    assert!((seconds - 0.6).abs() < 0.11 && (beats - 1.25).abs() < 0.26, "{seconds} s, {beats} beats");
+    // The scrub was heard while it was recorded.
+    assert!(sets.iter().any(|s| s.0 == params.position.as_ptr()));
 }
 
 #[test]

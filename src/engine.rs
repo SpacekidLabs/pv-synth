@@ -6,6 +6,7 @@
 //! [`Engine::note_off`] allocates, locks or does I/O.
 
 use crate::analysis::{Analysis, ENV_POINTS};
+use crate::gesture::{self, PATH_POINTS};
 use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
 use crate::tuning::{self, TuningSource};
 use crate::LoopMode;
@@ -53,6 +54,12 @@ pub struct HopParams {
     pub velocity_start: f32,
     pub velocity_smear: f32,
     pub velocity_bright: f32,
+    /// Follow the recorded path (if there is one) instead of running through the region.
+    pub gesture: bool,
+    /// Passes through the path per sample at Speed 1.
+    pub gesture_rate: f64,
+    /// How far notes stray from the path, 0..1.
+    pub spread: f32,
 }
 
 /// The share of an effect a note gets: for a positive amount harder notes get more of it, for a
@@ -79,6 +86,9 @@ impl Default for HopParams {
             velocity_start: 0.0,
             velocity_smear: 0.0,
             velocity_bright: 0.0,
+            gesture: false,
+            gesture_rate: 0.0,
+            spread: 0.0,
         }
     }
 }
@@ -93,6 +103,49 @@ impl HopParams {
     }
 }
 
+/// What playheads move along.
+struct Track<'a> {
+    /// Frames in the sample.
+    len: f64,
+    /// Samples per hop.
+    hop: f64,
+    path: Option<&'a [f32; PATH_POINTS]>,
+}
+
+/// How one note strays from the recorded path: all zero for none.
+#[derive(Clone, Copy, Default)]
+struct Stray {
+    /// 0..1: part of a pass.
+    phase: f32,
+    /// -1..1: half an octave slower or faster.
+    speed: f32,
+    /// 0..1: how much of the range is lost, and around which place.
+    range: f32,
+    centre: f32,
+}
+
+impl Stray {
+    const SPEED_OCTAVES: f32 = 0.5;
+    const RANGE: f32 = 0.6;
+
+    /// Different for every note, the same in every render.
+    fn of_note(age: u64) -> Self {
+        let random = |n: u64| {
+            // splitmix64 -> [0, 1)
+            let mut x = age.wrapping_mul(4).wrapping_add(n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        Self {
+            phase: random(0),
+            speed: random(1) * 2.0 - 1.0,
+            range: random(2),
+            centre: random(3),
+        }
+    }
+}
+
 /// A playhead in frames.
 #[derive(Clone, Copy, Default)]
 struct Head {
@@ -103,6 +156,11 @@ struct Head {
     fresh: bool,
     /// One-shot: reached the end.
     done: bool,
+    /// Passes through the recorded path so far (wrapped at 1, or 2 for ping-pong).
+    phase: f64,
+    stray: Stray,
+    /// How far `stray.speed` would have moved this head by now, at full Spread.
+    drift: f64,
 }
 
 impl Head {
@@ -110,12 +168,43 @@ impl Head {
         Self { pos, fresh: true, ..Self::default() }
     }
 
+    /// Scrub.
+    fn place(&mut self, pos: f64) {
+        *self = Self {
+            pos,
+            fresh: true,
+            reversed: false,
+            done: false,
+            ..*self
+        };
+    }
+
     /// Keep inside the region. A one-shot placed where it would end at once (Position 0 at
     /// negative speed) starts from the other end instead.
-    fn settle(&mut self, p: &HopParams, len: f64) {
-        let (lo, hi) = p.region(len);
+    fn settle(&mut self, p: &HopParams, track: &Track) {
+        let (lo, hi) = p.region(track.len);
+        let restart = self.fresh && p.loop_mode == LoopMode::OneShot && !p.freeze;
+        if let Some(path) = track.path {
+            if restart && p.speed > 0.0 && self.phase >= 1.0 {
+                self.phase = 0.0;
+                self.drift = 0.0;
+            } else if restart && p.speed < 0.0 && self.phase <= 0.0 {
+                self.phase = 1.0;
+                self.drift = 0.0;
+            }
+            let on_path = match (p.loop_mode, self.strayed_phase(p)) {
+                (LoopMode::Loop, x) => x.rem_euclid(1.0),
+                (LoopMode::PingPong, x) => 1.0 - (x.rem_euclid(2.0) - 1.0).abs(),
+                (LoopMode::OneShot, x) => x,
+            };
+            let x = gesture::at(path, on_path);
+            let keep = 1.0 - (p.spread * self.stray.range * Stray::RANGE) as f64;
+            let centre = self.stray.centre as f64;
+            self.pos = lo + (hi - lo) * (centre + (x - centre) * keep).clamp(0.0, 1.0);
+            return;
+        }
         self.pos = self.pos.clamp(lo, hi);
-        if self.fresh && p.loop_mode == LoopMode::OneShot && !p.freeze {
+        if restart {
             if p.speed > 0.0 && self.pos >= hi {
                 self.pos = lo;
             } else if p.speed < 0.0 && self.pos <= lo {
@@ -124,10 +213,19 @@ impl Head {
         }
     }
 
+    fn strayed_phase(&self, p: &HopParams) -> f64 {
+        let ahead = match p.loop_mode {
+            // Skips at most half of the only pass, in the direction it's played.
+            LoopMode::OneShot => self.stray.phase * 0.5 * p.speed.signum(),
+            _ => self.stray.phase,
+        };
+        self.phase + p.spread as f64 * (ahead as f64 + self.drift)
+    }
+
     /// Move on by one hop.
-    fn advance(&mut self, p: &HopParams, len: f64) {
-        self.settle(p, len);
-        let (lo, hi) = p.region(len);
+    fn advance(&mut self, p: &HopParams, track: &Track) {
+        self.settle(p, track);
+        let (lo, hi) = p.region(track.len);
         let pos = self.pos;
         let speed = p.speed as f64;
         if p.loop_mode != LoopMode::PingPong {
@@ -137,6 +235,22 @@ impl Head {
             self.done = false;
         }
         if p.freeze || self.done {
+            return;
+        }
+        if track.path.is_some() {
+            let step = speed * p.gesture_rate * track.hop;
+            self.phase += step;
+            self.drift += step * (2f64.powf((self.stray.speed * Stray::SPEED_OCTAVES) as f64) - 1.0);
+            match p.loop_mode {
+                LoopMode::Loop => self.phase = self.phase.rem_euclid(1.0),
+                LoopMode::PingPong => self.phase = self.phase.rem_euclid(2.0),
+                LoopMode::OneShot => {
+                    let x = self.strayed_phase(p);
+                    self.done = (speed > 0.0 && x >= 1.0) || (speed < 0.0 && x <= 0.0);
+                }
+            }
+            self.fresh = false;
+            self.settle(p, track);
             return;
         }
         match p.loop_mode {
@@ -305,6 +419,9 @@ pub struct Engine {
     /// Free-running transport playhead (fractional frame). Drives the drone and non-retriggered
     /// voices; always advances by `speed` per hop unless frozen.
     master: Head,
+    /// The recorded scrub, once there is one.
+    path: Box<[f32; PATH_POINTS]>,
+    has_path: bool,
     master_counter: usize,
     drone_on: bool,
     /// Where notes get their tuning; equal temperament without a connected master.
@@ -364,6 +481,8 @@ impl Engine {
             voices: (0..MAX_VOICES).map(|_| Voice::new()).collect(),
             next_age: 1,
             master: Head::at(0.0),
+            path: Box::new([0.0; PATH_POINTS]),
+            has_path: false,
             master_counter: 0,
             drone_on: false,
             tuning: None,
@@ -440,14 +559,27 @@ impl Engine {
     /// phases vertically so the new position starts crisp.
     pub fn seek(&mut self, normalized: f32) {
         let target = normalized.clamp(0.0, 1.0) as f64 * self.loop_len();
-        self.master = Head::at(target);
+        self.master.place(target);
         for v in &mut self.voices {
             if (target - v.head.pos).abs() > 2.0 {
                 v.pending_vertical_reset = true;
             }
-            v.head = Head::at(target);
+            v.head.place(target);
             v.last_frame = target as usize;
         }
+    }
+
+    /// The path notes follow while `gesture` is on. Doesn't allocate.
+    pub fn set_path(&mut self, points: &[f32; PATH_POINTS]) {
+        self.path.copy_from_slice(points);
+        self.has_path = true;
+    }
+
+    /// Put the master playhead at a place on the path, in passes since the start.
+    pub fn set_master_phase(&mut self, phase: f64) {
+        self.master.phase = phase;
+        self.master.fresh = true;
+        self.master.done = false;
     }
 
     /// Call off the audio thread.
@@ -642,7 +774,12 @@ impl Engine {
             // Play a finished one-shot again.
             self.master = Head::at(if p.speed < 0.0 { 0.0 } else { loop_len });
         }
-        self.master.settle(p, loop_len);
+        let track = Track {
+            len: loop_len,
+            hop: self.hop() as f64,
+            path: (p.gesture && self.has_path).then_some(&*self.path),
+        };
+        self.master.settle(p, &track);
         let master = self.master;
         let Some((bins, bin_hz)) =
             self.analysis.as_ref().map(|a| (a.num_bins, a.sample_rate / a.fft_size as f32))
@@ -679,12 +816,14 @@ impl Engine {
             Some(s) => {
                 let mut head = Head::at(s.clamp(0.0, 1.0) as f64 * loop_len);
                 let later = vel(p.velocity_start);
+                head.stray = Stray::of_note(age);
+                head.phase = later as f64;
                 if later > 0.0 {
                     let (lo, hi) = p.region(loop_len);
                     let pos = head.pos.clamp(lo, hi);
                     head.pos = pos + later as f64 * (hi - pos);
                 }
-                head.settle(p, loop_len);
+                head.settle(p, &track);
                 head
             }
             None => master,
@@ -717,7 +856,12 @@ impl Engine {
         if self.master_counter >= hop {
             self.master_counter = 0;
             let len = self.loop_len();
-            self.master.advance(p, len);
+            let track = Track {
+                len,
+                hop: hop as f64,
+                path: (p.gesture && self.has_path).then_some(&*self.path),
+            };
+            self.master.advance(p, &track);
         }
 
         if self.tail_left > 0 {
@@ -770,6 +914,11 @@ impl Engine {
         let bins = a.num_bins;
         let loop_len = (a.num_frames.saturating_sub(1)).max(1) as f64;
         let (lo, hi) = p.region(loop_len);
+        let track = Track {
+            len: loop_len,
+            hop: hop as f64,
+            path: (p.gesture && self.has_path).then_some(&*self.path),
+        };
         let v = &mut self.voices[vi];
         let s = &mut self.scratch;
         let tables = &mut self.tables[self.size_idx];
@@ -799,10 +948,10 @@ impl Engine {
             return;
         }
         if v.follow_master {
-            self.master.settle(p, loop_len);
+            self.master.settle(p, &track);
             v.head = self.master;
         } else {
-            v.head.advance(p, loop_len);
+            v.head.advance(p, &track);
         }
         let i0 = (v.head.pos.floor() as usize).min(a.num_frames - 1);
         let i1 = (i0 + 1).min(a.num_frames - 1);
@@ -814,7 +963,7 @@ impl Engine {
             let threshold = 1.0 - p.transient_preserve;
             let nf = a.num_frames;
             let forward = match p.loop_mode {
-                LoopMode::Loop => p.speed >= 0.0,
+                LoopMode::Loop if track.path.is_none() => p.speed >= 0.0,
                 _ => i0 > v.last_frame,
             };
             let wrapped = if forward { i0 < v.last_frame } else { i0 > v.last_frame };
@@ -1349,6 +1498,156 @@ mod tests {
                 assert!((hz - 440.0 * 2f32.powf(fine / 1200.0)).abs() < 1.6, "{fine}: {hz}");
             }
         }
+    }
+
+    /// Playheads once per hop of a chord's notes, on a gesture one second long, after one hop.
+    fn gesture_heads(e: &mut Engine, p: &HopParams, notes: usize, hops: usize) -> Vec<Vec<f32>> {
+        e.reset();
+        for i in 0..notes {
+            e.note_on(60 + i as u8, 0, None, 1.0, 1.0, Some(0.0), p);
+        }
+        (0..hops)
+            .map(|_| {
+                for _ in 0..e.hop() {
+                    e.next_frame(p, &EnvParams::INSTANT);
+                }
+                let mut pos = [0.0; MAX_VOICES];
+                e.voice_positions(&mut pos);
+                pos[..notes].to_vec()
+            })
+            .collect()
+    }
+
+    /// Up in the first half, back to the middle in the second.
+    fn test_path() -> [f32; PATH_POINTS] {
+        std::array::from_fn(|i| {
+            let t = i as f32 / (PATH_POINTS - 1) as f32;
+            if t < 0.5 { 2.0 * t } else { 1.5 - t }
+        })
+    }
+
+    fn gesture_engine(sr: f32) -> (Engine, HopParams) {
+        let mut e = engine_with(sine(220.0, sr, 96_000), 2048, sr);
+        e.set_path(&test_path());
+        let mut p = params(1.0, false);
+        p.gesture = true;
+        p.gesture_rate = 1.0 / sr as f64;
+        (p.loop_start, p.loop_end) = (0.2, 0.8);
+        (e, p)
+    }
+
+    #[test]
+    fn notes_and_drone_follow_the_recorded_path() {
+        let sr = 48_000.0;
+        let (mut e, mut p) = gesture_engine(sr);
+        let path = test_path();
+        for speed in [1.0f64, 0.5, -1.0] {
+            p.speed = speed as f32;
+            for mode in [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot] {
+                p.loop_mode = mode;
+                let got = gesture_heads(&mut e, &p, 1, 220);
+                // The drone's playhead, from the path's start.
+                e.reset();
+                e.set_master_phase(0.0);
+                let drone = heads(&mut e, &p, None, 220);
+                e = gesture_engine(sr).0;
+                for (what, got) in [("note", got.iter().map(|h| h[0]).collect()), ("drone", drone)] {
+                    let got: Vec<f32> = got;
+                    for (i, &x) in got.iter().enumerate() {
+                        let t = speed * (i + 1) as f64 * 512.0 / sr as f64;
+                        let phase = match mode {
+                            LoopMode::Loop => t.rem_euclid(1.0),
+                            LoopMode::PingPong => 1.0 - (t.rem_euclid(2.0) - 1.0).abs(),
+                            LoopMode::OneShot if speed < 0.0 => (1.0 + t).max(0.0),
+                            LoopMode::OneShot => t.min(1.0),
+                        };
+                        if what == "note" && x < 0.0 {
+                            // The one-shot has played out.
+                            assert!(mode == LoopMode::OneShot && t.abs() > 1.0, "{mode:?} {speed} {i}");
+                            continue;
+                        }
+                        let expected = 0.2 + 0.6 * gesture::at(&path, phase) as f32;
+                        // Two hops of slack: the region is 0.6 long and passes in half a second.
+                        let slack = 0.6 * 2.0 * 2.0 * 512.0 / sr + 1e-3;
+                        let seam = !(0.03..=0.97).contains(&phase);
+                        assert!(seam || (x - expected).abs() < slack, "{what} {mode:?} {speed} hop {i}: {x}, wanted {expected}");
+                    }
+                    let held = got.iter().filter(|x| **x >= 0.0).count() as f32 * 512.0 / sr;
+                    if mode == LoopMode::OneShot {
+                        let pass = 1.0 / speed.abs() as f32;
+                        assert!(held >= pass - 0.02 && (what == "drone" || held < pass + 0.1), "{what} {speed}: {held} s");
+                    } else {
+                        assert!(got.len() == 220 && held > 2.3);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn freeze_holds_the_gesture() {
+        let (mut e, mut p) = gesture_engine(48_000.0);
+        let before = gesture_heads(&mut e, &p, 2, 20);
+        p.freeze = true;
+        let mut pos = [0.0; MAX_VOICES];
+        for _ in 0..20_000 {
+            e.next_frame(&p, &EnvParams::INSTANT);
+        }
+        e.voice_positions(&mut pos);
+        assert_eq!(pos[..2], before[19]);
+        p.freeze = false;
+        for _ in 0..2_048 {
+            e.next_frame(&p, &EnvParams::INSTANT);
+        }
+        e.voice_positions(&mut pos);
+        assert!(pos[0] > before[19][0] && (pos[0] - before[19][0]) < 0.1);
+    }
+
+    #[test]
+    fn spread_makes_a_chords_notes_move_differently() {
+        let (mut e, mut p) = gesture_engine(48_000.0);
+        for mode in [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot] {
+            p.loop_mode = mode;
+            p.spread = 0.0;
+            let together = gesture_heads(&mut e, &p, 3, 80);
+            assert!(together.iter().all(|h| h[0] == h[1] && h[1] == h[2]), "{mode:?}");
+            p.spread = 0.8;
+            let apart = gesture_heads(&mut e, &p, 3, 80);
+            let differ = apart[..40].iter().filter(|h| (h[0] - h[1]).abs() > 0.01 && (h[1] - h[2]).abs() > 0.01).count();
+            assert!(differ > 25, "{mode:?}: {differ}");
+            assert!(apart.iter().flatten().all(|x| *x < 0.0 || (0.2 - 1e-4..=0.8 + 1e-4).contains(x)));
+            // Speeds differ too: the distance between two notes doesn't stay the same.
+            if mode == LoopMode::Loop {
+                p.spread = 0.0;
+                let back = {
+                    for _ in 0..512 {
+                        e.next_frame(&p, &EnvParams::INSTANT);
+                    }
+                    let mut pos = [0.0; MAX_VOICES];
+                    e.voice_positions(&mut pos);
+                    pos
+                };
+                assert!(back[0] == back[1] && back[1] == back[2], "back at 0 they match: {back:?}");
+            }
+        }
+        // Half as much spread strays less.
+        p.loop_mode = LoopMode::Loop;
+        let distance = |e: &mut Engine, p: &HopParams| -> f32 {
+            gesture_heads(e, p, 2, 20).iter().map(|h| (h[0] - h[1]).abs()).sum()
+        };
+        (e.next_age, p.spread) = (1, 0.1);
+        let little = distance(&mut e, &p);
+        (e.next_age, p.spread) = (1, 0.2);
+        assert!(little > 0.0 && distance(&mut e, &p) > little);
+    }
+
+    #[test]
+    fn without_a_path_the_gesture_switch_does_nothing() {
+        let mut e = engine_with(sine(220.0, 48_000.0, 96_000), 2048, 48_000.0);
+        let mut p = params(1.0, false);
+        let plain = gesture_heads(&mut e, &p, 2, 50);
+        (p.gesture, p.spread) = (true, 1.0);
+        assert_eq!(gesture_heads(&mut e, &p, 2, 50), plain);
     }
 
     /// A note at `velocity`, scaled back to full level.

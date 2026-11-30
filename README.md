@@ -10,6 +10,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 
 - **Scrub and stretch in real time.** Set the playhead with Position, or drag across the waveform. Speed runs from −4× to +4×, so you can play backwards or stand still.
 - **Loop region.** Play just a part of the sample, as a loop, ping-pong or one-shot, forwards or backwards.
+- **Gestures.** Record a scrub and let notes and the drone play it back, in sync with the host or free. Spread makes a chord's notes drift apart.
 - **Freeze.** Holds the current spectral frame indefinitely. Each bin keeps rotating at its own measured frequency, so a frozen sound stays alive without beating or cancelling.
 - **Transient preservation.** Onsets found in the sample re-align the phases across frequency, so attacks stay sharp instead of smearing.
 - **Noise and smear controls.** Quiet bins can get random phase for natural-sounding air (Noise). Smear blends from a coherent phase vocoder to fully diffuse spectral wash.
@@ -57,6 +58,14 @@ The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welco
    - **DRONE**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
 
+### Gestures
+
+1. Click **REC**, drag across the waveform and let go. The movement and its timing become the gesture, and the loop region is set to the stretch it covers.
+2. Play. Each note follows the gesture from its own start, and so does the drone. **GESTURE** switches it on and off.
+3. Next to it, **FREE** or **SYNC** sets the length in seconds or in beats. The drone, and notes without Retrigger, stay on the host's beats while it plays.
+
+The gesture fills the loop region, so moving the region moves the gesture. Loop mode, Speed and Freeze work on it as well; Position doesn't, except while recording. It's saved with the project and drawn on the waveform, with time running downwards.
+
 ### Computer keyboard
 
 Click anywhere in the plugin window first so it has keyboard focus. The footer shows **KEYBOARD ON** when it does.
@@ -84,6 +93,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | | Speed | Playhead rate, −4× to +4×. 0 = stand still and scrub by hand |
 | | Freeze | Hold the current frame while phases keep spinning |
 | | Loop mode | What happens at the end of the loop region: loop, ping-pong or one-shot (play once and stop). A one-shot drone plays again when you scrub it or switch it on again |
+| | Spread | How far the notes of a chord drift apart on a gesture, in phase, speed and range. At 0 they match |
 | **Phase** | Transients | How strong an onset must be to re-align phases. 0 = off, 100 % = every detected onset |
 | | Noise | Bins quieter than this fraction of the frame's loudest bin get random phase |
 | | Smear | Blend from a coherent phase vocoder (0 %) to fully randomised phase (100 %) |
@@ -105,6 +115,7 @@ On the waveform:
 - **White line:** the shared playhead. It turns blue when frozen.
 - **Green lines:** individual note playheads.
 - **Blue triangles:** start and end of the loop region. Drag them.
+- **Purple line:** the recorded gesture.
 - **Orange ticks:** onsets that will re-align phase at the current Transients setting.
 
 ## How it works
@@ -136,6 +147,7 @@ src/
   lib.rs           plugin definition, parameters, MIDI and editor note handling, sample loading
   engine.rs        real-time voices: playhead, phase accumulation, pitch shift, overlap-add
   analysis.rs      offline STFT, phase gradients, onset detection
+  gesture.rs       the recorded scrub
   pitch.rs         guesses a sample's root note
   tuning.rs        MTS-ESP client
   stft.rs          window, FFT wrapper, phase wrapping
@@ -145,7 +157,7 @@ src/
   editor/screenshots.rs  offscreen renderer that produces the README screenshots
   main.rs          optional standalone app
 vendor/egui-baseview/    egui-baseview with a small patch (see below)
-tests/                   loads a WAV and plays it in both modes
+tests/                   loads a WAV and plays it in both modes; checks that playing never allocates
 vendor/mts-esp/          ODDSound's MTS-ESP client
 xtask/                   nih-plug bundler
 ```
