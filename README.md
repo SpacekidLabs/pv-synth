@@ -9,6 +9,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 ## Features
 
 - **Scrub and stretch in real time.** Set the playhead with Position, or drag across the waveform. Speed runs from −4× to +4×, so you can play backwards or stand still.
+- **Loop region.** Play just a part of the sample, as a loop, ping-pong or one-shot, forwards or backwards.
 - **Freeze.** Holds the current spectral frame indefinitely. Each bin keeps rotating at its own measured frequency, so a frozen sound stays alive without beating or cancelling.
 - **Transient preservation.** Onsets found in the sample re-align the phases across frequency, so attacks stay sharp instead of smearing.
 - **Noise and smear controls.** Quiet bins can get random phase for natural-sounding air (Noise). Smear blends from a coherent phase vocoder to fully diffuse spectral wash.
@@ -79,6 +80,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **Time** | Position | Where the playhead sits in the sample, and where retriggered notes start |
 | | Speed | Playhead rate, −4× to +4×. 0 = stand still and scrub by hand |
 | | Freeze | Hold the current frame while phases keep spinning |
+| | Loop mode | What happens at the end of the loop region: loop, ping-pong or one-shot (play once and stop). A one-shot drone plays again when you scrub it or switch it on again |
 | **Phase** | Transients | How strong an onset must be to re-align phases. 0 = off, 100 % = every detected onset |
 | | Noise | Bins quieter than this fraction of the frame's loudest bin get random phase |
 | | Smear | Blend from a coherent phase vocoder (0 %) to fully randomised phase (100 %) |
@@ -94,6 +96,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 On the waveform:
 - **White line:** the shared playhead. It turns blue when frozen.
 - **Green lines:** individual note playheads.
+- **Blue triangles:** start and end of the loop region. Drag them.
 - **Orange ticks:** onsets that will re-align phase at the current Transients setting.
 
 ## How it works

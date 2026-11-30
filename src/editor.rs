@@ -7,7 +7,7 @@
 //! back to the host, so DAW transport and save shortcuts keep working.
 
 use crate::{
-    is_audio_file, GuiNote, PlayMode, PvParams, PvSynth, Shared, Task, ALL_NOTES_OFF,
+    is_audio_file, GuiNote, LoopMode, PlayMode, PvParams, PvSynth, Shared, Task, ALL_NOTES_OFF,
     AUDIO_EXTENSIONS,
 };
 use nih_plug::prelude::*;
@@ -168,6 +168,7 @@ fn draw(
                     ui.vertical(|ui| {
                         ui.add_space(14.0);
                         toggle(ui, setter, &params.freeze, "❄ FREEZE", ICE);
+                        loop_mode_button(ui, setter, &params.loop_mode);
                     });
                 });
                 section(ui, "PHASE", |ui| {
@@ -249,9 +250,7 @@ fn header(
             if let Some(i) = segmented(ui, &["DRONE", "NOTES"], idx, true) {
                 let m = if i == 1 { PlayMode::Notes } else { PlayMode::Drone };
                 if m != mode {
-                    setter.begin_set_parameter(&params.mode);
-                    setter.set_parameter(&params.mode, m);
-                    setter.end_set_parameter(&params.mode);
+                    set(setter, &params.mode, m);
                 }
             }
             ui.label(RichText::new("MODE").size(11.0).color(DIM));
@@ -396,6 +395,34 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     }
     drop(info);
 
+    // Outside the loop region, and the region's handles.
+    let (loop_a, loop_b) = (params.loop_start.value(), params.loop_end.value());
+    let (xa, xb) = (x_at(loop_a.min(loop_b)), x_at(loop_a.max(loop_b)));
+    let shade = Color32::from_black_alpha(150);
+    for (from, to) in [(wave.left(), xa), (xb, wave.right())] {
+        let outside = Rect::from_min_max(Pos2::new(from, wave.top()), Pos2::new(to, wave.bottom()));
+        painter.rect_filled(outside, 0.0, shade);
+    }
+    let bar_y = wave.top() - 4.0;
+    painter.line_segment([Pos2::new(xa, bar_y), Pos2::new(xb, bar_y)], Stroke::new(1.0, ICE.linear_multiply(0.5)));
+    for (x, dir) in [(xa, 1.0), (xb, -1.0)] {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x, wave.top() - 9.0),
+                Pos2::new(x + 7.0 * dir, bar_y),
+                Pos2::new(x, wave.top() + 1.0),
+            ],
+            ICE,
+            Stroke::NONE,
+        ));
+        if x > wave.left() + 0.5 && x < wave.right() - 0.5 {
+            painter.line_segment(
+                [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
+                Stroke::new(1.0, ICE.linear_multiply(0.5)),
+            );
+        }
+    }
+
     // Position marker (where retriggered notes start).
     let px = x_at(params.position.value());
     painter.line_segment(
@@ -455,24 +482,50 @@ fn waveform(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
         );
     }
 
-    // Click / drag to scrub (sets Position).
+    // Drag a handle above the waveform to set the loop region; anywhere else, click or drag to
+    // scrub (sets Position).
     let to_norm = |p: Pos2| ((p.x - wave.left()) / wave.width()).clamp(0.0, 1.0);
-    if response.drag_started() {
-        setter.begin_set_parameter(&params.position);
+    let handle = |p: Pos2| -> Option<&FloatParam> {
+        let (da, db) = ((p.x - x_at(loop_a)).abs(), (p.x - x_at(loop_b)).abs());
+        if p.y > wave.top() || da.min(db) > 10.0 {
+            None
+        } else if da < db || (da == db && p.x < x_at(loop_a)) {
+            Some(&params.loop_start)
+        } else {
+            Some(&params.loop_end)
+        }
+    };
+    if response.hover_pos().and_then(handle).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
+    // Which parameter the drag moves is settled where it began.
+    let id = response.id;
+    if response.drag_started() {
+        let grabbed = ui.input(|i| i.pointer.press_origin()).and_then(handle);
+        let kind = match grabbed {
+            None => 0u8,
+            Some(p) if std::ptr::eq(p, &params.loop_start) => 1,
+            Some(_) => 2,
+        };
+        ui.data_mut(|d| d.insert_temp(id, kind));
+        setter.begin_set_parameter(grabbed.unwrap_or(&params.position));
+    }
+    let dragging = match ui.data(|d| d.get_temp::<u8>(id)).unwrap_or(0) {
+        0 => &params.position,
+        1 => &params.loop_start,
+        _ => &params.loop_end,
+    };
     if response.dragged() {
         if let Some(p) = response.interact_pointer_pos() {
-            setter.set_parameter(&params.position, to_norm(p));
+            setter.set_parameter(dragging, to_norm(p));
         }
     }
     if response.drag_stopped() {
-        setter.end_set_parameter(&params.position);
+        setter.end_set_parameter(dragging);
     }
     if response.clicked() {
-        if let Some(p) = response.interact_pointer_pos() {
-            setter.begin_set_parameter(&params.position);
-            setter.set_parameter(&params.position, to_norm(p));
-            setter.end_set_parameter(&params.position);
+        if let Some(p) = response.interact_pointer_pos().filter(|&p| handle(p).is_none()) {
+            set(setter, &params.position, to_norm(p));
         }
     }
 }
@@ -611,6 +664,33 @@ fn knob<P: Param>(
     ));
 }
 
+/// Steps through the loop modes.
+fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<LoopMode>) {
+    let (label, next) = match param.value() {
+        LoopMode::Loop => ("LOOP", LoopMode::PingPong),
+        LoopMode::PingPong => ("PING-PONG", LoopMode::OneShot),
+        LoopMode::OneShot => ("ONE-SHOT", LoopMode::Loop),
+    };
+    let button = egui::Button::new(RichText::new(label).size(11.0).color(DIM))
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(90.0, 22.0));
+    if ui
+        .add(button)
+        .on_hover_text_at_pointer("Loop Mode\nClick for the next one")
+        .clicked()
+    {
+        set(setter, param, next);
+    }
+}
+
+fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
+    setter.begin_set_parameter(param);
+    setter.set_parameter(param, value);
+    setter.end_set_parameter(param);
+}
+
 fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &str, color: Color32) {
     let on = param.value();
     let text = RichText::new(label)
@@ -623,9 +703,7 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
         .corner_radius(CornerRadius::same(6))
         .min_size(Vec2::new(90.0, 30.0));
     if ui.add(button).clicked() {
-        setter.begin_set_parameter(param);
-        setter.set_parameter(param, !on);
-        setter.end_set_parameter(param);
+        set(setter, param, !on);
     }
 }
 

@@ -17,7 +17,11 @@ use std::path::{Path, PathBuf};
 const PIXELS_PER_POINT: f32 = 2.0;
 
 /// A host stand-in: parameter changes from the editor are simply ignored.
-struct NullContext;
+/// Remembers them for the tests, though.
+#[derive(Default)]
+struct NullContext {
+    sets: std::sync::Mutex<Vec<(ParamPtr, f32)>>,
+}
 
 impl GuiContext for NullContext {
     fn plugin_api(&self) -> PluginApi {
@@ -27,7 +31,9 @@ impl GuiContext for NullContext {
         false
     }
     unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
-    unsafe fn raw_set_parameter_normalized(&self, _: ParamPtr, _: f32) {}
+    unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, value: f32) {
+        self.sets.lock().unwrap().push((param, value));
+    }
     unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
     fn get_state(&self) -> PluginState {
         PluginState {
@@ -115,6 +121,9 @@ fn render_readme_screenshots() {
                 position: 0.25,
                 speed: 0.5,
                 transient_preserve: 0.7,
+                loop_start: 0.16,
+                loop_end: 0.86,
+                loop_mode: LoopMode::PingPong,
                 attack_ms: 40.0,
                 release_ms: 1200.0,
                 ..Default::default()
@@ -182,6 +191,79 @@ fn render_readme_screenshots() {
     }
 }
 
+/// Presses at the first point, drags through the rest and lets go. Returns the parameter changes.
+fn drag(params: &PvParams, shared: &Shared, state: &mut EditorState, points: &[Pos2]) -> Vec<(ParamPtr, f32)> {
+    let ctx = egui::Context::default();
+    apply_style(&ctx);
+    let null = NullContext::default();
+    let setter = ParamSetter::new(&null);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let mut frames: Vec<Vec<egui::Event>> = vec![vec![], vec![egui::Event::PointerMoved(points[0])]];
+    frames.push(vec![button(points[0], true)]);
+    frames.extend(points.iter().map(|&p| vec![egui::Event::PointerMoved(p)]));
+    frames.push(vec![button(points[points.len() - 1], false)]);
+    frames.push(vec![]);
+    for (i, events) in frames.into_iter().enumerate() {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            focused: true,
+            time: Some(i as f64 * 0.1),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| draw(ctx, &setter, params, shared, &|_| {}, state));
+    }
+    let sets = null.sets.lock().unwrap().clone();
+    sets
+}
+
+fn loaded_plugin() -> PvSynth {
+    let plugin = PvSynth::default();
+    let mut info = plugin.shared.info.lock().unwrap();
+    info.overview = vec![(-0.5, 0.5); crate::OVERVIEW_BUCKETS];
+    info.duration_secs = 2.0;
+    drop(info);
+    plugin
+}
+
+fn new_state() -> EditorState {
+    EditorState {
+        octave: 4,
+        velocity: 0.8,
+        held_keys: Vec::new(),
+        mouse_note: None,
+    }
+}
+
+#[test]
+fn dragging_the_waveform_moves_the_handles_or_the_position() {
+    let plugin = loaded_plugin();
+    let params = PvParams::from_defaults(ParamDefaults {
+        loop_start: 0.25,
+        loop_end: 0.75,
+        ..Default::default()
+    });
+    // The waveform spans x = 18..862, with the handles just above y = 86.
+    let x = |t: f32| 18.0 + 844.0 * t;
+    let path = |from: f32, to: f32, y: f32| [Pos2::new(x(from), y), Pos2::new(x((from + to) / 2.0), y), Pos2::new(x(to), y)];
+    for (from, to, y, expected) in [
+        (0.25, 0.4, 82.0, params.loop_start.as_ptr()),
+        (0.755, 0.5, 80.0, params.loop_end.as_ptr()),
+        (0.25, 0.4, 130.0, params.position.as_ptr()),
+        (0.5, 0.6, 82.0, params.position.as_ptr()),
+    ] {
+        let sets = drag(&params, &plugin.shared, &mut new_state(), &path(from, to, y));
+        assert!(!sets.is_empty() && sets.iter().all(|(p, _)| *p == expected), "{from} -> {to}: {sets:?}");
+        assert!((sets[sets.len() - 1].1 - to).abs() < 0.01, "{from} -> {to}: {sets:?}");
+    }
+}
+
 struct Canvas {
     w: usize,
     h: usize,
@@ -222,14 +304,9 @@ fn to_f(c: Color32) -> [f32; 4] {
 fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
     let ctx = egui::Context::default();
     apply_style(&ctx);
-    let null = NullContext;
+    let null = NullContext::default();
     let setter = ParamSetter::new(&null);
-    let mut state = EditorState {
-        octave: 4,
-        velocity: 0.8,
-        held_keys: Vec::new(),
-        mouse_note: None,
-    };
+    let mut state = new_state();
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
 

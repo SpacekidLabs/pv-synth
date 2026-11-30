@@ -42,6 +42,17 @@ pub enum PlayMode {
     Drone,
 }
 
+/// What the playhead does at the end of the loop region.
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum LoopMode {
+    #[name = "Loop"]
+    Loop,
+    #[name = "Ping-pong"]
+    PingPong,
+    #[name = "One-shot"]
+    OneShot,
+}
+
 fn is_audio_file(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -105,6 +116,12 @@ pub struct PvParams {
     pub bend_range: IntParam,
     #[id = "drone_pitch"]
     pub drone_pitch: FloatParam,
+    #[id = "loop_start"]
+    pub loop_start: FloatParam,
+    #[id = "loop_end"]
+    pub loop_end: FloatParam,
+    #[id = "loop_mode"]
+    pub loop_mode: EnumParam<LoopMode>,
 }
 
 fn note_name(note: i32) -> String {
@@ -137,6 +154,14 @@ fn ms_param(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
     .with_value_to_string(Arc::new(|v| format!("{v:.0}")))
 }
 
+/// A place in the sample.
+fn position_param(name: &str, default: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_unit(" %")
+        .with_value_to_string(formatters::v2s_f32_percentage(1))
+        .with_string_to_value(formatters::s2v_f32_percentage())
+}
+
 /// Initial parameter values. `PvParams::default()` uses `ParamDefaults::default()`; the README
 /// screenshot renderer builds other looks from it (nih-plug has no public way to set a
 /// parameter outside a host).
@@ -156,6 +181,9 @@ pub(crate) struct ParamDefaults {
     pub release_ms: f32,
     pub bend_range: i32,
     pub drone_pitch: f32,
+    pub loop_start: f32,
+    pub loop_end: f32,
+    pub loop_mode: LoopMode,
 }
 
 impl Default for ParamDefaults {
@@ -175,6 +203,9 @@ impl Default for ParamDefaults {
             release_ms: 400.0,
             bend_range: 2,
             drone_pitch: 0.0,
+            loop_start: 0.0,
+            loop_end: 1.0,
+            loop_mode: LoopMode::Loop,
         }
     }
 }
@@ -191,10 +222,7 @@ impl PvParams {
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
 
-            position: FloatParam::new("Position", d.position, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_unit(" %")
-                .with_value_to_string(formatters::v2s_f32_percentage(1))
-                .with_string_to_value(formatters::s2v_f32_percentage()),
+            position: position_param("Position", d.position),
             speed: FloatParam::new("Speed", d.speed, FloatRange::Linear { min: -4.0, max: 4.0 })
                 .with_step_size(0.01)
                 .with_unit("x"),
@@ -255,6 +283,9 @@ impl PvParams {
             .with_step_size(0.01)
             .with_unit(" st")
             .with_value_to_string(Arc::new(|v| format!("{v:+.2}"))),
+            loop_start: position_param("Loop Start", d.loop_start),
+            loop_end: position_param("Loop End", d.loop_end),
+            loop_mode: EnumParam::new("Loop Mode", d.loop_mode),
         }
     }
 }
@@ -605,6 +636,9 @@ impl Plugin for PvSynth {
             noise_threshold: self.params.noise_threshold.value(),
             incoherence: self.params.incoherence.value(),
             drone_pitch: self.params.drone_pitch.value(),
+            loop_start: self.params.loop_start.value(),
+            loop_end: self.params.loop_end.value(),
+            loop_mode: self.params.loop_mode.value(),
         };
 
         let env = EnvParams::from_ms(

@@ -7,6 +7,7 @@
 
 use crate::analysis::Analysis;
 use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
+use crate::LoopMode;
 use realfft::num_complex::Complex32;
 use realfft::RealFftPlanner;
 use std::f32::consts::{PI, TAU};
@@ -19,7 +20,7 @@ const DRONE_NOTE: u8 = 255;
 const FADE_SECONDS: f32 = 0.005;
 
 /// Per-hop control values (read from plugin parameters once per block).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct HopParams {
     /// Playhead speed in analysis frames per synthesis hop (R_s = R_a, so 1.0 = original tempo).
     pub speed: f32,
@@ -32,6 +33,104 @@ pub struct HopParams {
     pub incoherence: f32,
     /// Drone pitch in semitones from the sample's own.
     pub drone_pitch: f32,
+    /// The part of the sample that plays, 0..1. Swapped ends are fine.
+    pub loop_start: f32,
+    pub loop_end: f32,
+    pub loop_mode: LoopMode,
+}
+
+impl Default for HopParams {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            freeze: false,
+            transient_preserve: 0.0,
+            noise_threshold: 0.0,
+            incoherence: 0.0,
+            drone_pitch: 0.0,
+            loop_start: 0.0,
+            loop_end: 1.0,
+            loop_mode: LoopMode::Loop,
+        }
+    }
+}
+
+impl HopParams {
+    /// The loop region in frames, at least one frame long.
+    fn region(&self, len: f64) -> (f64, f64) {
+        let at = |t: f32| t.clamp(0.0, 1.0) as f64 * len;
+        let lo = at(self.loop_start.min(self.loop_end)).min(len - 1.0);
+        let hi = at(self.loop_start.max(self.loop_end)).max(lo + 1.0);
+        (lo, hi)
+    }
+}
+
+/// A playhead in frames.
+#[derive(Clone, Copy, Default)]
+struct Head {
+    pos: f64,
+    /// Ping-pong: on the way back.
+    reversed: bool,
+    /// One-shot: not moved since it was placed.
+    fresh: bool,
+    /// One-shot: reached the end.
+    done: bool,
+}
+
+impl Head {
+    fn at(pos: f64) -> Self {
+        Self { pos, fresh: true, ..Self::default() }
+    }
+
+    /// Keep inside the region. A one-shot placed where it would end at once (Position 0 at
+    /// negative speed) starts from the other end instead.
+    fn settle(&mut self, p: &HopParams, len: f64) {
+        let (lo, hi) = p.region(len);
+        self.pos = self.pos.clamp(lo, hi);
+        if self.fresh && p.loop_mode == LoopMode::OneShot && !p.freeze {
+            if p.speed > 0.0 && self.pos >= hi {
+                self.pos = lo;
+            } else if p.speed < 0.0 && self.pos <= lo {
+                self.pos = hi;
+            }
+        }
+    }
+
+    /// Move on by one hop.
+    fn advance(&mut self, p: &HopParams, len: f64) {
+        self.settle(p, len);
+        let (lo, hi) = p.region(len);
+        let pos = self.pos;
+        let speed = p.speed as f64;
+        if p.loop_mode != LoopMode::PingPong {
+            self.reversed = false;
+        }
+        if p.loop_mode != LoopMode::OneShot {
+            self.done = false;
+        }
+        if p.freeze || self.done {
+            return;
+        }
+        match p.loop_mode {
+            LoopMode::Loop => self.pos = lo + (pos - lo + speed).rem_euclid(hi - lo),
+            LoopMode::PingPong => {
+                let span = hi - lo;
+                let to = pos - lo + if self.reversed { -speed } else { speed };
+                // Unfold the bounces: odd spans run backwards.
+                let spans = (to / span).floor();
+                let within = to - spans * span;
+                let odd = spans.rem_euclid(2.0) == 1.0;
+                self.pos = lo + if odd { span - within } else { within };
+                self.reversed ^= odd;
+            }
+            LoopMode::OneShot => {
+                let to = pos + speed;
+                self.done = (speed > 0.0 && to >= hi) || (speed < 0.0 && to <= lo);
+                self.pos = to.clamp(lo, hi);
+            }
+        }
+        self.fresh = false;
+    }
 }
 
 /// Linear attack / release, expressed as per-sample increments.
@@ -77,7 +176,9 @@ struct Voice {
     ratio: f32,
     /// Follow the engine's free-running master playhead instead of owning one.
     follow_master: bool,
-    playhead: f64,
+    head: Head,
+    /// The playhead has stopped: hops left to play what's still in the overlap-add.
+    ending: Option<usize>,
     last_frame: usize,
     pending_vertical_reset: bool,
 
@@ -101,7 +202,8 @@ impl Voice {
             env: 0.0,
             ratio: 1.0,
             follow_master: false,
-            playhead: 0.0,
+            head: Head::default(),
+            ending: None,
             last_frame: 0,
             pending_vertical_reset: true,
             running_phase: std::array::from_fn(|_| vec![0.0; bins]),
@@ -160,8 +262,9 @@ pub struct Engine {
     next_age: u64,
     /// Free-running transport playhead (fractional frame). Drives the drone and non-retriggered
     /// voices; always advances by `speed` per hop unless frozen.
-    master: f64,
+    master: Head,
     master_counter: usize,
+    drone_on: bool,
     /// Pitch-bend ratio applied to every voice.
     bend_ratio: f32,
     /// Fading remains of voices that were cut off, as a ring read at `tail_pos`.
@@ -214,8 +317,9 @@ impl Engine {
             },
             voices: (0..MAX_VOICES).map(|_| Voice::new()).collect(),
             next_age: 1,
-            master: 0.0,
+            master: Head::at(0.0),
             master_counter: 0,
+            drone_on: false,
             bend_ratio: 1.0,
             tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
             tail_pos: 0,
@@ -252,7 +356,7 @@ impl Engine {
     /// Clear all synthesis state. Note voices are stopped; the drone (if on) keeps going.
     pub fn reset(&mut self) {
         let max = self.loop_len();
-        self.master = self.master.clamp(0.0, max);
+        self.master.pos = self.master.pos.clamp(0.0, max);
         self.master_counter = 0;
         for tail in &mut self.tails {
             tail.fill(0.0);
@@ -260,8 +364,8 @@ impl Engine {
         self.tail_left = 0;
         for v in &mut self.voices {
             v.clear_dsp();
-            v.playhead = v.playhead.clamp(0.0, max);
-            v.last_frame = v.playhead as usize;
+            v.head.pos = v.head.pos.clamp(0.0, max);
+            v.last_frame = v.head.pos as usize;
             if v.note != DRONE_NOTE {
                 v.active = false;
             }
@@ -270,7 +374,7 @@ impl Engine {
 
     /// Master playhead as a fraction 0..1 of the sample.
     pub fn position(&self) -> f32 {
-        (self.master / self.loop_len()) as f32
+        (self.master.pos / self.loop_len()) as f32
     }
 
     /// Fill `out` with each voice's playhead (0..1), or a negative value for idle voices.
@@ -278,7 +382,7 @@ impl Engine {
         let len = self.loop_len();
         for (o, v) in out.iter_mut().zip(&self.voices) {
             *o = if v.active && v.note != DRONE_NOTE && !v.follow_master {
-                (v.playhead / len) as f32
+                (v.head.pos / len) as f32
             } else {
                 -1.0
             };
@@ -289,12 +393,12 @@ impl Engine {
     /// phases vertically so the new position starts crisp.
     pub fn seek(&mut self, normalized: f32) {
         let target = normalized.clamp(0.0, 1.0) as f64 * self.loop_len();
-        self.master = target;
+        self.master = Head::at(target);
         for v in &mut self.voices {
-            if (target - v.playhead).abs() > 2.0 {
+            if (target - v.head.pos).abs() > 2.0 {
                 v.pending_vertical_reset = true;
             }
-            v.playhead = target;
+            v.head = Head::at(target);
             v.last_frame = target as usize;
         }
     }
@@ -309,7 +413,11 @@ impl Engine {
             .voices
             .iter()
             .position(|v| v.active && v.note == DRONE_NOTE);
+        let switched_on = on && !self.drone_on;
+        self.drone_on = on;
         match (on, idx) {
+            // A one-shot drone stays silent after its end until it's scrubbed or switched on again.
+            (true, None) if self.master.done && p.loop_mode == LoopMode::OneShot && !switched_on => {}
             (true, None) => {
                 self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, None, p);
             }
@@ -446,6 +554,11 @@ impl Engine {
         let loop_len = self.loop_len();
         let age = self.next_age;
         self.next_age += 1;
+        if start.is_none() && self.master.done {
+            // Play a finished one-shot again.
+            self.master = Head::at(if p.speed < 0.0 { 0.0 } else { loop_len });
+        }
+        self.master.settle(p, loop_len);
         let master = self.master;
         let v = &mut self.voices[idx];
         v.clear_dsp();
@@ -459,11 +572,16 @@ impl Engine {
         v.env = 0.0;
         v.ratio = ratio;
         v.follow_master = start.is_none();
-        v.playhead = match start {
-            Some(s) => s.clamp(0.0, 1.0) as f64 * loop_len,
+        v.head = match start {
+            Some(s) => {
+                let mut head = Head::at(s.clamp(0.0, 1.0) as f64 * loop_len);
+                head.settle(p, loop_len);
+                head
+            }
             None => master,
         };
-        v.last_frame = v.playhead as usize;
+        v.ending = None;
+        v.last_frame = v.head.pos as usize;
 
         // Prime the overlap-add so the note speaks at full level right away instead of after a
         // whole window: synthesise OVERLAP-1 hops in place and throw their output away.
@@ -489,9 +607,8 @@ impl Engine {
         self.master_counter += 1;
         if self.master_counter >= hop {
             self.master_counter = 0;
-            if !p.freeze {
-                self.master = (self.master + p.speed as f64).rem_euclid(self.loop_len());
-            }
+            let len = self.loop_len();
+            self.master.advance(p, len);
         }
 
         if self.tail_left > 0 {
@@ -508,6 +625,10 @@ impl Engine {
                 continue;
             }
             if self.voices[i].out_pos >= hop {
+                if self.voices[i].ending == Some(0) {
+                    self.voices[i].active = false;
+                    continue;
+                }
                 self.synthesize_voice(i, p);
                 self.voices[i].out_pos = 0;
             }
@@ -539,6 +660,7 @@ impl Engine {
         let hop = a.hop;
         let bins = a.num_bins;
         let loop_len = (a.num_frames.saturating_sub(1)).max(1) as f64;
+        let (lo, hi) = p.region(loop_len);
         let v = &mut self.voices[vi];
         let s = &mut self.scratch;
         let tables = &mut self.tables[self.size_idx];
@@ -550,21 +672,51 @@ impl Engine {
         let ratio = own * self.bend_ratio;
 
         // --- 1. Playhead ---------------------------------------------------------------
-        if v.follow_master {
-            v.playhead = self.master;
-        } else if !p.freeze {
-            v.playhead = (v.playhead + p.speed as f64).rem_euclid(loop_len);
+        if v.ending.is_none() && v.head.done {
+            v.ending = Some(stft::OVERLAP - 1);
         }
-        let i0 = (v.playhead.floor() as usize).min(a.num_frames - 1);
+        if let Some(left) = &mut v.ending {
+            // Nothing new: play out the frames that still overlap.
+            *left = left.saturating_sub(1);
+            for c in 0..OUT_CHANNELS {
+                let acc = &mut v.accum[c.min(a.num_channels - 1)][..n];
+                v.out[c][..hop].copy_from_slice(&acc[..hop]);
+                if c + 1 >= a.num_channels.min(OUT_CHANNELS) && c + 1 < OUT_CHANNELS {
+                    continue; // Mono: the next channel reads the same buffer.
+                }
+                acc.copy_within(hop.., 0);
+                acc[n - hop..].fill(0.0);
+            }
+            return;
+        }
+        if v.follow_master {
+            self.master.settle(p, loop_len);
+            v.head = self.master;
+        } else {
+            v.head.advance(p, loop_len);
+        }
+        let i0 = (v.head.pos.floor() as usize).min(a.num_frames - 1);
         let i1 = (i0 + 1).min(a.num_frames - 1);
-        let frac = (v.playhead - i0 as f64) as f32;
+        let frac = (v.head.pos - i0 as f64) as f32;
 
         // --- 2. Did we cross an onset? -------------------------------------------------
         let mut reset_frame = v.pending_vertical_reset.then_some(i0);
         if reset_frame.is_none() && p.transient_preserve > 0.0 && i0 != v.last_frame {
             let threshold = 1.0 - p.transient_preserve;
-            let forward = p.speed >= 0.0;
             let nf = a.num_frames;
+            let forward = match p.loop_mode {
+                LoopMode::Loop => p.speed >= 0.0,
+                _ => i0 > v.last_frame,
+            };
+            let wrapped = if forward { i0 < v.last_frame } else { i0 > v.last_frame };
+            if wrapped && hi - lo < loop_len {
+                // Back at the region's other end: only the frames since there were crossed.
+                v.last_frame = if forward {
+                    (lo.ceil() as usize + nf - 1) % nf
+                } else {
+                    (hi.floor() as usize + 1) % nf
+                };
+            }
             let steps = if forward {
                 (i0 + nf - v.last_frame) % nf
             } else {
@@ -815,6 +967,145 @@ mod tests {
             let hz = zc_freq(&out[8_000..56_000], sr);
             assert!((hz - 440.0 * 2f32.powf(expected / 12.0)).abs() < 4.0, "{pitch} + {bend}: {hz}");
         }
+    }
+
+    /// Playheads of a lone note voice (retriggered at `start`) and of the master, once per hop.
+    /// Stops when the voice does.
+    fn heads(e: &mut Engine, p: &HopParams, start: Option<f32>, hops: usize) -> Vec<f32> {
+        match start {
+            Some(s) => e.note_on(60, 0, None, 1.0, 1.0, Some(s), p),
+            None => e.set_drone(true, p),
+        }
+        let mut out = vec![];
+        for _ in 0..hops {
+            for _ in 0..e.hop() {
+                e.next_frame(p, &EnvParams::INSTANT);
+            }
+            if e.active_voices() == 0 {
+                break;
+            }
+            let mut pos = [0.0; MAX_VOICES];
+            e.voice_positions(&mut pos);
+            out.push(if start.is_some() { pos[0] } else { e.position() });
+        }
+        out
+    }
+
+    /// How many times the playhead jumps rather than moves.
+    fn jumps(heads: &[f32]) -> usize {
+        heads.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.15).count()
+    }
+
+    fn turns(heads: &[f32]) -> usize {
+        heads.windows(3).filter(|w| (w[1] - w[0]) * (w[2] - w[1]) < 0.0).count()
+    }
+
+    #[test]
+    fn region_and_loop_modes_at_both_speeds_for_notes_and_drone() {
+        let sr = 48_000.0;
+        // 48 000 samples at hop 512: 90 frames, so the region below is 36 long.
+        let (lo, hi) = (0.3, 0.7);
+        for start in [Some(0.0), Some(0.5), Some(1.0), None] {
+            for speed in [0.8, -0.8, 2.5, -2.5] {
+                let mut p = params(speed, false);
+                // Swapped ends are the same region.
+                (p.loop_start, p.loop_end) = if speed == 0.8 { (hi, lo) } else { (lo, hi) };
+                for mode in [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot] {
+                    p.loop_mode = mode;
+                    let mut e = engine_with(sine(440.0, sr, 48_000), 2048, sr);
+                    let got = heads(&mut e, &p, start, 400);
+                    let what = format!("{mode:?} at {speed} from {start:?}: {got:?}");
+                    assert!(got[1..].iter().all(|x| (lo - 1e-5..=hi + 1e-5).contains(x)), "{what}");
+                    let seen = |x: f32| got.iter().any(|g| (g - x).abs() < 0.03);
+                    match mode {
+                        LoopMode::Loop => {
+                            assert_eq!(got.len(), 400);
+                            assert!(jumps(&got) >= 7 && seen(lo) && seen(hi), "{what}");
+                        }
+                        LoopMode::PingPong => {
+                            assert_eq!(got.len(), 400);
+                            assert!(jumps(&got) == 0 && turns(&got) >= 7 && seen(lo) && seen(hi), "{what}");
+                        }
+                        LoopMode::OneShot => {
+                            assert!(got.len() < 60 && jumps(&got[1..]) == 0 && turns(&got[1..]) == 0, "{what}");
+                            assert!((got[got.len() - 1] - if speed > 0.0 { hi } else { lo }).abs() < 1e-3, "{what}");
+                            if start != Some(0.5) {
+                                let whole = 36.0 / speed.abs();
+                                assert!((got.len() as f32 - whole).abs() < 7.0, "{what}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_shot_ends_without_a_click_and_can_play_again() {
+        let sr = 48_000.0;
+        for sig in [vec![sine(110.0, sr, 48_000)], vec![sine(110.0, sr, 48_000); 2]] {
+            for mode in [Some(0.2), None] {
+                let mut e = Engine::new();
+                e.set_analysis(Box::new(Analysis::compute(&sig, 2048, sr)));
+                let mut p = params(1.0, false);
+                (p.loop_start, p.loop_end, p.loop_mode) = (0.2, 0.6, LoopMode::OneShot);
+                let env = EnvParams::from_ms(10.0, 400.0, sr);
+                let render = |e: &mut Engine, n: usize, p: &HopParams| -> [Vec<f32>; 2] {
+                    let out: Vec<[f32; 2]> = (0..n)
+                        .map(|i| {
+                            if mode.is_none() && i % 64 == 0 {
+                                e.set_drone(true, p);
+                            }
+                            e.next_frame(p, &env)
+                        })
+                        .collect();
+                    std::array::from_fn(|c| out.iter().map(|f| f[c]).collect())
+                };
+                if let Some(start) = mode {
+                    e.note_on(60, 0, None, 1.0, 1.0, Some(start), &p);
+                }
+                let out = render(&mut e, 40_000, &p);
+                assert_eq!(e.active_voices(), 0);
+                for c in out {
+                    assert!(rms(&c[4_000..12_000]) > 0.3);
+                    assert!(max_jump(&c) < sine_jump(110.0, sr, 1) * 1.5, "jump {}", max_jump(&c));
+                    assert_eq!(rms(&c[30_000..]), 0.0);
+                }
+                // Again: the note is played again, the drone is scrubbed.
+                match mode {
+                    Some(start) => e.note_on(60, 0, None, 1.0, 1.0, Some(start), &p),
+                    None => e.seek(0.0),
+                }
+                assert!(rms(&render(&mut e, 12_000, &p)[0][4_000..]) > 0.3);
+                // Freeze holds it.
+                p.freeze = true;
+                render(&mut e, 60_000, &p);
+                assert_eq!(e.active_voices(), 1);
+                // Going back to a loop revives a finished drone.
+                p.freeze = false;
+                render(&mut e, 60_000, &p);
+                assert_eq!(e.active_voices(), 0);
+                p.loop_mode = LoopMode::Loop;
+                render(&mut e, 4_000, &p);
+                assert_eq!(e.active_voices(), usize::from(mode.is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn notes_without_retrigger_restart_a_finished_one_shot() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 48_000), 2048, sr);
+        let mut p = params(1.0, false);
+        p.loop_mode = LoopMode::OneShot;
+        for _ in 0..60_000 {
+            e.next_frame(&p, &EnvParams::INSTANT);
+        }
+        assert_eq!(e.position(), 1.0);
+        e.note_on(60, 0, None, 1.0, 1.0, None, &p);
+        let out: Vec<f32> = (0..20_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+        assert!(rms(&out) > 0.3);
+        assert!(e.position() < 0.5);
     }
 
     #[test]
