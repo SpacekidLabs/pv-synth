@@ -15,6 +15,8 @@ pub const OUT_CHANNELS: usize = 2;
 pub const MAX_VOICES: usize = 8;
 /// Note number used for the always-on drone voice.
 const DRONE_NOTE: u8 = 255;
+/// Fade for voices that are cut off (stolen, choked) and for the drone's start.
+const FADE_SECONDS: f32 = 0.005;
 
 /// Per-hop control values (read from plugin parameters once per block).
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +46,7 @@ impl EnvParams {
             release_step: 1.0 / (release_ms.max(0.1) * 0.001 * sample_rate),
         }
     }
-    /// Gate fully open immediately and never fade (used by tests and the drone).
+    /// Gate fully open immediately and never fade (used by tests).
     pub const INSTANT: Self = Self {
         attack_step: 1.0,
         release_step: 1.0,
@@ -160,6 +162,11 @@ pub struct Engine {
     master_counter: usize,
     /// Pitch-bend ratio applied to every note voice.
     bend_ratio: f32,
+    /// Fading remains of voices that were cut off, as a ring read at `tail_pos`.
+    tails: [Vec<f32>; OUT_CHANNELS],
+    tail_pos: usize,
+    /// Samples left until `tails` is silent.
+    tail_left: usize,
 }
 
 impl Default for Engine {
@@ -208,6 +215,9 @@ impl Engine {
             master: 0.0,
             master_counter: 0,
             bend_ratio: 1.0,
+            tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
+            tail_pos: 0,
+            tail_left: 0,
         }
     }
 
@@ -242,6 +252,10 @@ impl Engine {
         let max = self.loop_len();
         self.master = self.master.clamp(0.0, max);
         self.master_counter = 0;
+        for tail in &mut self.tails {
+            tail.fill(0.0);
+        }
+        self.tail_left = 0;
         for v in &mut self.voices {
             v.clear_dsp();
             v.playhead = v.playhead.clamp(0.0, max);
@@ -331,11 +345,36 @@ impl Engine {
     }
 
     pub fn choke(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
-        for v in &mut self.voices {
+        for i in 0..MAX_VOICES {
+            let v = &self.voices[i];
             if v.active && v.note != DRONE_NOTE && matches(v, note, channel, voice_id) {
-                v.active = false;
+                self.cut(i);
             }
         }
+    }
+
+    /// Stop a voice at once, leaving a short fade of what it would have played next.
+    fn cut(&mut self, vi: usize) {
+        let hop = self.hop();
+        let Some(a) = self.analysis.as_deref() else {
+            return;
+        };
+        let v = &mut self.voices[vi];
+        if v.active && v.out_pos <= hop {
+            // Without another hop the overlap-add still holds most of a window: plenty for the fade.
+            let len = self.tails[0].len();
+            let fade = ((FADE_SECONDS * a.sample_rate) as usize).clamp(1, len);
+            let gain = v.env * v.velocity;
+            for (c, tail) in self.tails.iter_mut().enumerate() {
+                let src = c.min(a.num_channels - 1);
+                let rest = v.out[src][v.out_pos..hop].iter().chain(&v.accum[src]);
+                for (j, &x) in rest.take(fade).enumerate() {
+                    tail[(self.tail_pos + j) % len] += x * gain * (1.0 - j as f32 / fade as f32);
+                }
+            }
+            self.tail_left = self.tail_left.max(fade);
+        }
+        v.active = false;
     }
 
     /// Release every note voice started on `channel`.
@@ -400,6 +439,7 @@ impl Engine {
                     .map(|(i, _)| i)
             });
         let Some(idx) = idx else { return };
+        self.cut(idx);
 
         let loop_len = self.loop_len();
         let age = self.next_age;
@@ -414,7 +454,7 @@ impl Engine {
         v.voice_id = voice_id;
         v.age = age;
         v.velocity = velocity;
-        v.env = if note == DRONE_NOTE { 1.0 } else { 0.0 };
+        v.env = 0.0;
         v.ratio = ratio;
         v.follow_master = start.is_none();
         v.playhead = match start {
@@ -438,9 +478,9 @@ impl Engine {
     #[inline]
     pub fn next_frame(&mut self, p: &HopParams, env: &EnvParams) -> [f32; OUT_CHANNELS] {
         let mut out = [0.0f32; OUT_CHANNELS];
-        if self.analysis.is_none() {
+        let Some(sample_rate) = self.analysis.as_ref().map(|a| a.sample_rate) else {
             return out;
-        }
+        };
         let hop = self.hop();
 
         // Master transport.
@@ -452,6 +492,15 @@ impl Engine {
             }
         }
 
+        if self.tail_left > 0 {
+            for (out, tail) in out.iter_mut().zip(&mut self.tails) {
+                *out += std::mem::take(&mut tail[self.tail_pos]);
+            }
+            self.tail_pos = (self.tail_pos + 1) % self.tails[0].len();
+            self.tail_left -= 1;
+        }
+
+        let drone_step = 1.0 / (FADE_SECONDS * sample_rate);
         for i in 0..MAX_VOICES {
             if !self.voices[i].active {
                 continue;
@@ -468,7 +517,8 @@ impl Engine {
                     v.active = false;
                 }
             } else if v.env < 1.0 {
-                v.env = (v.env + env.attack_step).min(1.0);
+                let step = if v.note == DRONE_NOTE { drone_step } else { env.attack_step };
+                v.env = (v.env + step).min(1.0);
             }
             let g = v.env * v.velocity;
             let s = v.out_pos;
@@ -795,5 +845,79 @@ mod tests {
             .map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0])
             .collect();
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    /// Loudest jump between neighbouring samples.
+    fn max_jump(out: &[f32]) -> f32 {
+        out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// Steepest slope of `voices` copies of the 0.5-amplitude test sine at `freq`.
+    fn sine_jump(freq: f32, sr: f32, voices: usize) -> f32 {
+        0.5 * TAU * freq / sr * voices as f32
+    }
+
+    #[test]
+    fn stealing_a_voice_does_not_click() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(110.0, sr, 96_000), 2048, sr);
+        let p = params(1.0, false);
+        let env = EnvParams::from_ms(10.0, 400.0, sr);
+        // Staggered, so the stolen voice isn't at a zero crossing of the mix.
+        for i in 0..MAX_VOICES as u8 {
+            e.note_on(60 + i, 0, None, 1.0, 1.0, Some(0.1), &p);
+            for _ in 0..1_013 {
+                e.next_frame(&p, &env);
+            }
+        }
+        let mut out: Vec<f32> = (0..9_000).map(|_| e.next_frame(&p, &env)[0]).collect();
+        // Several steals in quick succession, some while earlier tails are still fading.
+        for i in 0..12u8 {
+            e.note_on(80 + i, 0, None, 1.0, 1.0, Some(0.1), &p);
+            out.extend((0..97).map(|_| e.next_frame(&p, &env)[0]));
+        }
+        out.extend((0..4_000).map(|_| e.next_frame(&p, &env)[0]));
+        let limit = sine_jump(110.0, sr, MAX_VOICES + 2);
+        assert!(max_jump(&out) < limit, "jump {} (limit {limit})", max_jump(&out));
+    }
+
+    #[test]
+    fn choke_does_not_click() {
+        let sr = 48_000.0;
+        let p = params(1.0, false);
+        let env = EnvParams::from_ms(10.0, 400.0, sr);
+        for sig in [vec![sine(110.0, sr, 96_000)], vec![sine(110.0, sr, 96_000); 2]] {
+            for at in [5_000, 5_100, 5_200, 5_631] {
+                let mut e = Engine::new();
+                e.set_analysis(Box::new(Analysis::compute(&sig, 2048, sr)));
+                e.note_on(60, 0, None, 1.0, 1.0, Some(0.1), &p);
+                let mut out: Vec<[f32; 2]> = (0..at).map(|_| e.next_frame(&p, &env)).collect();
+                e.choke(60, 0, None);
+                assert_eq!(e.active_voices(), 0);
+                out.extend((0..2_000).map(|_| e.next_frame(&p, &env)));
+                for c in 0..OUT_CHANNELS {
+                    let out: Vec<f32> = out.iter().map(|f| f[c]).collect();
+                    let limit = sine_jump(110.0, sr, 1) * 1.5;
+                    assert!(max_jump(&out) < limit, "jump {} (limit {limit})", max_jump(&out));
+                    // Choke is still quick.
+                    assert_eq!(rms(&out[at + 480..]), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drone_start_does_not_click() {
+        let sr = 48_000.0;
+        for pos in [0.1, 0.3003, 0.3006, 0.3009] {
+            let mut e = engine_with(sine(110.0, sr, 96_000), 2048, sr);
+            e.seek(pos);
+            let p = params(1.0, true);
+            let mut out = vec![0.0; 10];
+            e.set_drone(true, &p);
+            out.extend((0..4_000).map(|_| e.next_frame(&p, &EnvParams::from_ms(1.0, 400.0, sr))[0]));
+            let limit = sine_jump(110.0, sr, 1) * 1.5;
+            assert!(max_jump(&out) < limit, "jump {} at {pos} (limit {limit})", max_jump(&out));
+        }
     }
 }
