@@ -677,7 +677,7 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
 
 impl Plugin for PvSynth {
     const NAME: &'static str = "PV Synth";
-    const VENDOR: &'static str = "PVSYNTH";
+    const VENDOR: &'static str = "SpaceKidLabs";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
