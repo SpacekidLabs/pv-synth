@@ -40,7 +40,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/test.log" || {
-            { echo '### Tests failed on Windows'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error[[:]' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo '### Tests failed on Windows'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error\[' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
 
