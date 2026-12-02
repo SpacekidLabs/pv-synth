@@ -2,7 +2,9 @@ name: Windows
 
 # Builds the Windows (x64) VST3 + CLAP and checks the VST3 with pluginval.
 # The zip is kept as a download on the run's page (Actions → Windows → the run → Artifacts),
-# for testing on Windows before it goes on a release. Unsigned: no code-signing certificate.
+# for testing on Windows before it goes on a release. Pushes to main and windows-build also put it on the
+# "windows-test" pre-release, whose download link works without a GitHub account (for testers).
+# Unsigned: no code-signing certificate.
 
 on:
   push:
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # the "windows-test" pre-release
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -66,9 +68,21 @@ jobs:
           EOF
           sed -i 's/$/\r/' "target/zip/$NAME/INSTALL.txt"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
+          (cd target/zip && 7z a -tzip -bso0 "$NAME.zip" "$NAME")
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.NAME }}
           path: target/zip/${{ env.NAME }}
           if-no-files-found: error
+
+      - name: Put the zip on the windows-test pre-release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/windows-build'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-test
+          name: Windows test build
+          prerelease: true
+          body: "Untested Windows (64-bit) build for testers, rebuilt on every change. Not a release yet. Unzip it and follow INSTALL.txt."
+          files: target/zip/${{ env.NAME }}.zip
+          fail_on_unmatched_files: true
