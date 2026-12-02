@@ -68,7 +68,8 @@ jobs:
           EOF
           sed -i 's/$/\r/' "target/zip/$NAME/INSTALL.txt"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
-          (cd target/zip && 7z a -tzip -bso0 "$NAME.zip" "$NAME")
+          # No version in the zip's name, so links to it (spacekidlabs.com/beta) survive a version bump.
+          (cd target/zip && 7z a -tzip -bso0 "PV-Synth-windows-x64.zip" "$NAME")
 
       - uses: actions/upload-artifact@v4
         with:
@@ -84,5 +85,5 @@ jobs:
           name: Windows test build
           prerelease: true
           body: "Untested Windows (64-bit) build for testers, rebuilt on every change. Not a release yet. Unzip it and follow INSTALL.txt."
-          files: target/zip/${{ env.NAME }}.zip
+          files: target/zip/PV-Synth-windows-x64.zip
           fail_on_unmatched_files: true
