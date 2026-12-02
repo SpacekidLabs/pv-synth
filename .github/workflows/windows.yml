@@ -34,20 +34,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.1
       - uses: Swatinem/rust-cache@v2
 
+      # Doesn't block the tester zip; a failure's output goes on the run's summary page (public, unlike the log).
       - name: Test
-        run: cargo test --locked --workspace
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            { echo '### Tests failed on Windows'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error[[:]' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
 
       - name: Build the VST3 and CLAP
         run: cargo xtask bundle pvsynth --release --locked
 
       - name: Run pluginval on the VST3
+        continue-on-error: true
         run: |
+          set -o pipefail
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
             "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_Windows.zip"
           unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
           "$RUNNER_TEMP/pluginval/pluginval.exe" \
             --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 300000 \
-            --validate "$(cygpath -w "$PWD/target/bundled/PV Synth.vst3")"
+            --validate "$(cygpath -w "$PWD/target/bundled/PV Synth.vst3")" 2>&1 | tee "$RUNNER_TEMP/pluginval.log" || {
+            { echo '### pluginval failed on Windows'; echo '```'; tail -80 "$RUNNER_TEMP/pluginval.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
 
       - name: Make the zip
         run: |
