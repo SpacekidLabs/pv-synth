@@ -218,11 +218,19 @@ pub fn create(
     };
     shared.gesture_armed.store(false, Ordering::Relaxed);
     let window = params.editor_state.clone();
+    let reshaped = std::sync::atomic::AtomicBool::new(false);
     create_egui_editor(
         params.editor_state.clone(),
         state,
         |ctx, _| apply_style(ctx),
         move |ctx, setter, st| {
+            // A size saved by an older version (880 × 524) or out of range: ask for the
+            // nearest one in today's shape, so nothing is cut off.
+            let shaped = window_size_for(window.size().0 as f32);
+            // Once per editor, so a host that refuses isn't asked every frame.
+            if window.size() != shaped && !reshaped.swap(true, Ordering::Relaxed) {
+                window.set_requested_size(shaped);
+            }
             let zoom = zoom_for(window.size().0);
             if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
                 ctx.set_zoom_factor(zoom);
@@ -1681,4 +1689,20 @@ fn drop_overlay(ctx: &egui::Context) {
         FontId::proportional(14.0),
         TEXT,
     );
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_keep_the_shape_and_limits() {
+        assert_eq!(window_size_for(WIDTH as f32), (WIDTH, HEIGHT));
+        assert_eq!(window_size_for(1440.0), (1440, 900));
+        // An 0.2 project's window becomes the same width in today's shape.
+        assert_eq!(window_size_for(880.0), (880, 550));
+        assert_eq!(window_size_for(10.0), (720, 450));
+        assert_eq!(window_size_for(9999.0), (1920, 1200));
+        assert!((zoom_for(1920) - 2.0).abs() < 1e-6);
+    }
 }
