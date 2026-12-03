@@ -534,3 +534,64 @@ fn write_png(path: &Path, canvas: &Canvas) {
         .collect();
     writer.write_image_data(&data).unwrap();
 }
+
+/// The editor with a real factory sound loaded, for the website:
+/// `PVSYNTH_SHOT=<file.png> cargo test --release --lib render_site_screenshot -- --ignored`
+#[test]
+#[ignore = "writes a PNG for the website"]
+fn render_site_screenshot() {
+    let name = std::env::var("PVSYNTH_SOUND").unwrap_or_else(|_| "Breath Pad".into());
+    let sound = crate::library::factory().into_iter().find(|s| s.name == name).expect("a factory sound");
+    let p = |id: &str, default: f32| sound.params.get(id).copied().unwrap_or(default);
+    let d = ParamDefaults::default();
+    let defaults = ParamDefaults {
+        position: p("position", d.position),
+        speed: p("speed", d.speed),
+        freeze: p("freeze", 0.0) > 0.5,
+        transient_preserve: p("transient", d.transient_preserve),
+        noise_threshold: p("noise", d.noise_threshold),
+        incoherence: p("incoherence", d.incoherence),
+        root_note: p("root", d.root_note as f32) as i32,
+        retrigger: p("retrigger", 1.0) > 0.5,
+        attack_ms: p("attack", d.attack_ms),
+        release_ms: p("release", d.release_ms),
+        loop_mode: [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot][p("loop_mode", 0.0) as usize],
+        fine_cents: p("fine", d.fine_cents),
+        velocity_start: p("vel_start", d.velocity_start),
+        velocity_smear: p("vel_smear", d.velocity_smear),
+        velocity_bright: p("vel_bright", d.velocity_bright),
+        formant: p("formant", d.formant),
+        spread: p("spread", d.spread),
+        ..d
+    };
+    let plugin = PvSynth::default();
+    let shared = plugin.shared.clone();
+    let params = PvParams::from_defaults(defaults);
+    params.sample.write().unwrap().fft_size = sound.fft_size;
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds").join(sound.sample.as_ref().unwrap());
+    crate::run_load(&shared, &params, Some(&file));
+    assert!(!shared.info.lock().unwrap().error, "{}", shared.info.lock().unwrap().status);
+    shared.playhead.store(0.46, Ordering::Relaxed);
+    let voices: &[(f32, u8)] = &[(0.18, 48), (0.27, 55), (0.35, 60)];
+    let mut held = 0u128;
+    for (slot, &(pos, note)) in shared.voice_playheads.iter().zip(voices) {
+        slot.store(pos, Ordering::Relaxed);
+        held |= 1u128 << note;
+    }
+    shared.held_notes[0].store(held as u64, Ordering::Relaxed);
+    shared.held_notes[1].store((held >> 64) as u64, Ordering::Relaxed);
+    shared.active_voices.store(voices.len(), Ordering::Relaxed);
+    let scene = Scene {
+        file: "",
+        defaults,
+        playhead: 0.46,
+        voices,
+        hovered_file: None,
+        focused: true,
+        sound: Box::leak(sound.name.clone().into_boxed_str()),
+        browser: false,
+    };
+    let image = render(&params, &shared, &scene);
+    let out = std::env::var("PVSYNTH_SHOT").expect("PVSYNTH_SHOT=<file.png>");
+    write_png(Path::new(&out), &image);
+}
