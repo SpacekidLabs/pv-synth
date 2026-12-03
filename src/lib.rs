@@ -16,6 +16,7 @@ pub mod editor;
 pub mod embed;
 pub mod engine;
 pub mod gesture;
+pub mod library;
 pub mod loader;
 pub mod pitch;
 pub mod stft;
@@ -94,6 +95,9 @@ pub struct PvParams {
     pub sample: Arc<RwLock<SampleSettings>>,
     #[persist = "gesture"]
     pub gesture_path: Arc<RwLock<gesture::Path>>,
+    /// The library sound last picked or saved (shown in the header). Empty if none.
+    #[persist = "sound-name"]
+    pub sound_name: Arc<RwLock<String>>,
 
     #[id = "position"]
     pub position: FloatParam,
@@ -279,6 +283,7 @@ impl PvParams {
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
             gesture_path: Arc::new(RwLock::new(gesture::Path::default())),
+            sound_name: Arc::new(RwLock::new(String::new())),
 
             position: position_param("Position", d.position),
             speed: FloatParam::new("Speed", d.speed, FloatRange::Linear { min: -4.0, max: 4.0 })

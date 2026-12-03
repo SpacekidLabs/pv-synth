@@ -86,6 +86,9 @@ struct Scene {
     voices: &'static [(f32, u8)],
     hovered_file: Option<&'static str>,
     focused: bool,
+    /// The library sound shown in the header, and whether the browser is open.
+    sound: &'static str,
+    browser: bool,
 }
 
 #[test]
@@ -136,6 +139,8 @@ fn render_readme_screenshots() {
             voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
             hovered_file: None,
             focused: true,
+            sound: "Breath Pad",
+            browser: false,
         },
         Scene {
             file: "screenshot-freeze.png",
@@ -154,6 +159,8 @@ fn render_readme_screenshots() {
             voices: &[],
             hovered_file: None,
             focused: false,
+            sound: "Long Hold",
+            browser: false,
         },
         Scene {
             file: "screenshot-drop.png",
@@ -162,6 +169,24 @@ fn render_readme_screenshots() {
             voices: &[],
             hovered_file: Some("/Users/me/Samples/Field Recording — Rain.flac"),
             focused: true,
+            sound: "",
+            browser: false,
+        },
+        Scene {
+            file: "screenshot-library.png",
+            defaults: ParamDefaults {
+                position: 0.25,
+                speed: 0.35,
+                incoherence: 0.45,
+                loop_mode: LoopMode::PingPong,
+                ..Default::default()
+            },
+            playhead: 0.4,
+            voices: &[],
+            hovered_file: None,
+            focused: true,
+            sound: "Breath Pad",
+            browser: true,
         },
     ];
 
@@ -253,6 +278,8 @@ fn new_state() -> EditorState {
         held_keys: Vec::new(),
         mouse_note: None,
         recording: Vec::new(),
+        library: Library::load(),
+        browser: Browser::default(),
     }
 }
 
@@ -264,14 +291,14 @@ fn dragging_the_waveform_moves_the_handles_or_the_position() {
         loop_end: 0.75,
         ..Default::default()
     });
-    // The waveform spans x = 18..862, with the handles just above y = 86.
-    let x = |t: f32| 18.0 + 844.0 * t;
+    // The waveform spans x = 20..940, with the handles just above y = 105.
+    let x = |t: f32| 20.0 + 920.0 * t;
     let path = |from: f32, to: f32, y: f32| [Pos2::new(x(from), y), Pos2::new(x((from + to) / 2.0), y), Pos2::new(x(to), y)];
     for (from, to, y, expected) in [
-        (0.25, 0.4, 82.0, params.loop_start.as_ptr()),
-        (0.755, 0.5, 80.0, params.loop_end.as_ptr()),
-        (0.25, 0.4, 130.0, params.position.as_ptr()),
-        (0.5, 0.6, 82.0, params.position.as_ptr()),
+        (0.25, 0.4, 101.0, params.loop_start.as_ptr()),
+        (0.755, 0.5, 99.0, params.loop_end.as_ptr()),
+        (0.25, 0.4, 149.0, params.position.as_ptr()),
+        (0.5, 0.6, 101.0, params.position.as_ptr()),
     ] {
         let sets = drag(&params, &plugin.shared, &mut new_state(), &path(from, to, y));
         assert!(!sets.is_empty() && sets.iter().all(|(p, _)| *p == expected), "{from} -> {to}: {sets:?}");
@@ -285,7 +312,7 @@ fn a_drag_while_armed_becomes_the_gesture() {
     let shared = &plugin.shared;
     let params = PvParams::default();
     let mut state = new_state();
-    let x = |t: f32| Pos2::new(18.0 + 844.0 * t, 150.0);
+    let x = |t: f32| Pos2::new(20.0 + 920.0 * t, 169.0);
     let path: Vec<Pos2> = [0.3, 0.4, 0.5, 0.6, 0.5, 0.4].map(x).to_vec();
     let last_of = |sets: &[(ParamPtr, f32)], p: ParamPtr| sets.iter().rfind(|s| s.0 == p).map(|s| s.1);
 
@@ -322,7 +349,7 @@ fn a_drag_while_armed_becomes_the_gesture() {
 fn clicking_the_suggestion_sets_root_and_fine() {
     let plugin = loaded_plugin();
     plugin.shared.info.lock().unwrap().pitch = Some(57.12);
-    let on_it = Pos2::new(700.0, 267.0);
+    let on_it = Pos2::new(700.0, 328.0);
     let params = PvParams::default();
     let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
     let root = params.root_note.preview_normalized(57);
@@ -381,6 +408,8 @@ fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
     let null = NullContext::default();
     let setter = ParamSetter::new(&null);
     let mut state = new_state();
+    state.browser.open = scene.browser;
+    *params.sound_name.write().unwrap() = scene.sound.into();
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
 

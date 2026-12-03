@@ -87,6 +87,9 @@ where
     start_time: Instant,
     egui_input: egui::RawInput,
     pointer_pos_in_points: Option<egui::Pos2>,
+    /// The pointer in window coordinates and the zoom it was last converted with (zoom patch).
+    pointer_pos_in_window: Option<egui::Pos2>,
+    pointer_zoom: f32,
     current_cursor_icon: baseview::MouseCursor,
 
     renderer: Renderer,
@@ -188,6 +191,8 @@ where
             start_time,
             egui_input,
             pointer_pos_in_points: None,
+            pointer_pos_in_window: None,
+            pointer_zoom: 1.0,
             current_cursor_icon: baseview::MouseCursor::Default,
 
             renderer,
@@ -295,9 +300,22 @@ where
         };
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+        // egui's zoom factor (PVSYNTH zoom patch, as in GENDY): this pass is laid out and
+        // drawn at this zoom.
+        let zoom = self.egui_ctx.zoom_factor();
+        // When the zoom changed since the pointer last moved, egui's pointer position is in
+        // the old points: move it to where the pointer really is.
+        if zoom != self.pointer_zoom {
+            self.pointer_zoom = zoom;
+            if let Some(in_window) = self.pointer_pos_in_window {
+                let pos = pos2(in_window.x / zoom, in_window.y / zoom);
+                self.pointer_pos_in_points = Some(pos);
+                self.egui_input.events.push(egui::Event::PointerMoved(pos));
+            }
+        }
         self.egui_input.screen_rect = Some(calculate_screen_rect(
             self.physical_size,
-            self.points_per_pixel,
+            self.points_per_pixel / zoom,
         ));
 
         self.egui_ctx.begin_pass(self.egui_input.take());
@@ -351,7 +369,7 @@ where
                 window,
                 self.bg_color,
                 self.physical_size,
-                self.pixels_per_point,
+                self.pixels_per_point * zoom,
                 &mut self.egui_ctx,
                 &mut full_output,
             );
@@ -416,7 +434,11 @@ where
                 } => {
                     self.update_modifiers(modifiers);
 
-                    let pos = pos2(position.x as f32, position.y as f32);
+                    let zoom = self.egui_ctx.zoom_factor();
+                    let in_window = pos2(position.x as f32, position.y as f32);
+                    let pos = pos2(in_window.x / zoom, in_window.y / zoom);
+                    self.pointer_pos_in_window = Some(in_window);
+                    self.pointer_zoom = zoom;
                     self.pointer_pos_in_points = Some(pos);
                     self.egui_input.events.push(egui::Event::PointerMoved(pos));
                 }
@@ -467,7 +489,8 @@ where
 
                         baseview::ScrollDelta::Pixels { x, y } => (
                             egui::MouseWheelUnit::Point,
-                            egui::vec2(*x, *y) * self.points_per_pixel,
+                            egui::vec2(*x, *y) * self.points_per_pixel
+                                / self.egui_ctx.zoom_factor(),
                         ),
                     };
 
@@ -487,12 +510,14 @@ where
                 }
                 baseview::MouseEvent::CursorLeft => {
                     self.pointer_pos_in_points = None;
+                    self.pointer_pos_in_window = None;
                     self.egui_input.events.push(egui::Event::PointerGone);
                 }
                 // PVSYNTH patch: forward OS file drag-and-drop to egui's hovered/dropped files.
                 baseview::MouseEvent::DragEntered { position, data, .. }
                 | baseview::MouseEvent::DragMoved { position, data, .. } => {
-                    let pos = pos2(position.x as f32, position.y as f32);
+                    let zoom = self.egui_ctx.zoom_factor();
+                    let pos = pos2(position.x as f32 / zoom, position.y as f32 / zoom);
                     self.pointer_pos_in_points = Some(pos);
                     self.egui_input.events.push(egui::Event::PointerMoved(pos));
                     self.egui_input.hovered_files = match data {
@@ -619,8 +644,10 @@ where
 
                     self.physical_size = window_info.physical_size();
 
-                    let screen_rect =
-                        calculate_screen_rect(self.physical_size, self.points_per_pixel);
+                    let screen_rect = calculate_screen_rect(
+                        self.physical_size,
+                        self.points_per_pixel / self.egui_ctx.zoom_factor(),
+                    );
 
                     self.egui_input.screen_rect = Some(screen_rect);
 

@@ -67,6 +67,8 @@ jobs:
           NAME="PV-Synth-$VERSION-windows-x64"
           mkdir -p "target/zip/$NAME"
           cp -R "target/bundled/PV Synth.vst3" "target/bundled/PV Synth.clap" "target/zip/$NAME/"
+          mkdir -p "target/zip/$NAME/Sounds"
+          cp Sounds/*.flac "target/zip/$NAME/Sounds/"
           cat > "target/zip/$NAME/INSTALL.txt" <<'EOF'
           PV Synth for Windows (64-bit) - SpaceKidLabs
 
@@ -74,6 +76,10 @@ jobs:
 
             PV Synth.vst3  ->  C:\Program Files\Common Files\VST3\
             PV Synth.clap  ->  C:\Program Files\Common Files\CLAP\
+
+          For the factory sounds, copy the Sounds folder to:
+
+            C:\ProgramData\SpaceKidLabs\PV Synth\Sounds
 
           The plugins are not code-signed. If Windows blocks the zip, right-click it,
           choose Properties, tick "Unblock" and press OK before unzipping.

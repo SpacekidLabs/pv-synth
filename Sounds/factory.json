@@ -1,0 +1,543 @@
+[
+ {
+  "name": "Breath Pad",
+  "category": "Pads",
+  "sample": "Breath Pad.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 450.0,
+   "fine": -3.0,
+   "incoherence": 0.6,
+   "loop_mode": 1.0,
+   "release": 2200.0,
+   "root": 48.0,
+   "speed": 0.35,
+   "spread": 0.4,
+   "transient": 0.2,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Even Pad",
+  "category": "Pads",
+  "sample": "Even Pad.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 450.0,
+   "fine": 0.0,
+   "incoherence": 0.45,
+   "loop_mode": 1.0,
+   "release": 2200.0,
+   "root": 47.0,
+   "speed": 0.25,
+   "spread": 0.4,
+   "transient": 0.2,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Soft Loop Pad",
+  "category": "Pads",
+  "sample": "Soft Loop Pad.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 450.0,
+   "fine": 0.0,
+   "formant": -3.0,
+   "incoherence": 0.3,
+   "loop_mode": 1.0,
+   "release": 2200.0,
+   "root": 51.0,
+   "speed": 0.5,
+   "spread": 0.4,
+   "transient": 0.2,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Low Pad",
+  "category": "Pads",
+  "sample": "Low Pad.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 450.0,
+   "fine": 0.0,
+   "freeze": 1.0,
+   "incoherence": 0.45,
+   "loop_mode": 1.0,
+   "position": 0.3,
+   "release": 2200.0,
+   "root": 35.0,
+   "speed": 0.35,
+   "spread": 0.6,
+   "transient": 0.2,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Melodic Pad",
+  "category": "Pads",
+  "sample": "Melodic Pad.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 450.0,
+   "fine": 0.0,
+   "incoherence": 0.55,
+   "loop_mode": 1.0,
+   "release": 2200.0,
+   "root": 58.0,
+   "speed": 0.2,
+   "spread": 0.4,
+   "transient": 0.2,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Long Hold",
+  "category": "Drones",
+  "sample": "Long Hold.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 900.0,
+   "fine": -36.0,
+   "freeze": 1.0,
+   "incoherence": 0.2,
+   "loop_mode": 1.0,
+   "position": 0.4,
+   "release": 3000.0,
+   "root": 70.0,
+   "speed": 0.15,
+   "spread": 0.5,
+   "transient": 0.0,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Airy Fifth",
+  "category": "Drones",
+  "sample": "Airy Fifth.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 900.0,
+   "fine": -7.0,
+   "incoherence": 0.35,
+   "loop_mode": 1.0,
+   "release": 3000.0,
+   "root": 56.0,
+   "speed": 0.08,
+   "spread": 0.5,
+   "transient": 0.0,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Feedback Line",
+  "category": "Drones",
+  "sample": "Feedback Line.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 900.0,
+   "fine": -31.0,
+   "formant": 0.0,
+   "incoherence": 0.35,
+   "loop_mode": 1.0,
+   "release": 3000.0,
+   "root": 63.0,
+   "speed": 0.05,
+   "spread": 0.5,
+   "transient": 0.0,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Sub Floor",
+  "category": "Drones",
+  "sample": "Sub Floor.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 900.0,
+   "fine": 16.0,
+   "incoherence": 0.1,
+   "loop_mode": 1.0,
+   "release": 3000.0,
+   "root": 31.0,
+   "speed": 0.2,
+   "spread": 0.5,
+   "transient": 0.0,
+   "vel_smear": 0.2
+  }
+ },
+ {
+  "name": "Damped String C",
+  "category": "Keys",
+  "sample": "Damped String C.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 3.0,
+   "fine": -1.0,
+   "incoherence": 0.05,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 900.0,
+   "retrigger": 1.0,
+   "root": 60.0,
+   "speed": 1.0,
+   "transient": 0.7,
+   "vel_bright": 0.4,
+   "vel_start": 0.1
+  }
+ },
+ {
+  "name": "Damped String G",
+  "category": "Keys",
+  "sample": "Damped String G.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 3.0,
+   "fine": 0.0,
+   "incoherence": 0.05,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 900.0,
+   "retrigger": 1.0,
+   "root": 43.0,
+   "speed": 1.0,
+   "transient": 0.7,
+   "vel_bright": 0.4,
+   "vel_start": 0.1
+  }
+ },
+ {
+  "name": "Soft Keys",
+  "category": "Keys",
+  "sample": "Soft Keys.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 3.0,
+   "fine": -47.0,
+   "incoherence": 0.1,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 900.0,
+   "retrigger": 1.0,
+   "root": 59.0,
+   "speed": 0.75,
+   "transient": 0.7,
+   "vel_bright": 0.4,
+   "vel_start": 0.1
+  }
+ },
+ {
+  "name": "Tape Keys",
+  "category": "Keys",
+  "sample": "Tape Keys.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 3.0,
+   "fine": 0.0,
+   "incoherence": 0.15,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 1400.0,
+   "retrigger": 1.0,
+   "root": 49.0,
+   "speed": 0.6,
+   "transient": 0.7,
+   "vel_bright": 0.4,
+   "vel_start": 0.1
+  }
+ },
+ {
+  "name": "Ascii Forge",
+  "category": "Textures",
+  "sample": "Ascii Forge.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 700.0,
+   "fine": 8.0,
+   "incoherence": 0.7,
+   "loop_mode": 1.0,
+   "noise": 0.03,
+   "release": 2600.0,
+   "root": 79.0,
+   "speed": 0.12,
+   "spread": 0.7,
+   "transient": 0.0,
+   "vel_smear": 0.3
+  }
+ },
+ {
+  "name": "Bright Smear",
+  "category": "Textures",
+  "sample": "Bright Smear.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 700.0,
+   "fine": 0.0,
+   "incoherence": 0.9,
+   "loop_mode": 1.0,
+   "noise": 0.01,
+   "release": 2600.0,
+   "root": 60.0,
+   "speed": 0.06,
+   "spread": 0.7,
+   "transient": 0.0,
+   "vel_smear": 0.3
+  }
+ },
+ {
+  "name": "Pitched Grain",
+  "category": "Textures",
+  "sample": "Pitched Grain.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 700.0,
+   "fine": 26.0,
+   "incoherence": 0.7,
+   "loop_mode": 1.0,
+   "noise": 0.01,
+   "release": 2600.0,
+   "root": 47.0,
+   "speed": -0.2,
+   "spread": 0.7,
+   "transient": 0.0,
+   "vel_smear": 0.3
+  }
+ },
+ {
+  "name": "Shapes",
+  "category": "Textures",
+  "sample": "Shapes.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 700.0,
+   "fine": 21.0,
+   "incoherence": 0.5,
+   "loop_mode": 1.0,
+   "noise": 0.01,
+   "release": 2600.0,
+   "root": 58.0,
+   "speed": 0.3,
+   "spread": 0.7,
+   "transient": 0.0,
+   "vel_smear": 0.3
+  }
+ },
+ {
+  "name": "Tape Feedback",
+  "category": "Textures",
+  "sample": "Tape Feedback.flac",
+  "fft_size": 4096,
+  "params": {
+   "attack": 700.0,
+   "fine": -5.0,
+   "formant": 4.0,
+   "incoherence": 0.7,
+   "loop_mode": 1.0,
+   "noise": 0.01,
+   "release": 2600.0,
+   "root": 69.0,
+   "speed": 0.08,
+   "spread": 0.7,
+   "transient": 0.0,
+   "vel_smear": 0.3
+  }
+ },
+ {
+  "name": "Metal Sting",
+  "category": "Metal",
+  "sample": "Metal Sting.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 20.0,
+   "fine": 0.0,
+   "incoherence": 0.15,
+   "loop_mode": 1.0,
+   "position": 0.0,
+   "release": 2500.0,
+   "retrigger": 1.0,
+   "root": 39.0,
+   "speed": 0.2,
+   "spread": 0.3,
+   "transient": 0.0,
+   "vel_bright": 0.5,
+   "gain": 2.0
+  }
+ },
+ {
+  "name": "VCV Sting",
+  "category": "Metal",
+  "sample": "VCV Sting.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 20.0,
+   "fine": 0.0,
+   "incoherence": 0.35,
+   "loop_mode": 1.0,
+   "position": 0.0,
+   "release": 2500.0,
+   "retrigger": 1.0,
+   "root": 48.0,
+   "speed": 0.1,
+   "spread": 0.3,
+   "transient": 0.0,
+   "vel_bright": 0.5,
+   "gain": 2.0
+  }
+ },
+ {
+  "name": "Glass Whistle",
+  "category": "Metal",
+  "sample": "Glass Whistle.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 20.0,
+   "fine": -16.0,
+   "incoherence": 0.15,
+   "loop_mode": 1.0,
+   "position": 0.0,
+   "release": 1500.0,
+   "retrigger": 1.0,
+   "root": 91.0,
+   "speed": 0.5,
+   "spread": 0.3,
+   "transient": 0.0,
+   "vel_bright": 0.5
+  }
+ },
+ {
+  "name": "Trap Melody",
+  "category": "Motion",
+  "sample": "Trap Melody.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 15.0,
+   "fine": 5.0,
+   "incoherence": 0.0,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 600.0,
+   "retrigger": 1.0,
+   "root": 79.0,
+   "speed": 1.0,
+   "transient": 0.6,
+   "vel_start": 0.3
+  }
+ },
+ {
+  "name": "Glass Chords",
+  "category": "Motion",
+  "sample": "Glass Chords.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 15.0,
+   "fine": 0.0,
+   "incoherence": 0.2,
+   "loop_mode": 1.0,
+   "position": 0.0,
+   "release": 600.0,
+   "retrigger": 1.0,
+   "root": 64.0,
+   "speed": 0.5,
+   "transient": 0.3,
+   "vel_start": 0.3,
+   "gain": 0.45
+  }
+ },
+ {
+  "name": "Bright Loop",
+  "category": "Motion",
+  "sample": "Bright Loop.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 15.0,
+   "fine": 0.0,
+   "incoherence": 0.0,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 600.0,
+   "retrigger": 1.0,
+   "root": 60.0,
+   "speed": 1.0,
+   "transient": 0.6,
+   "vel_start": 0.3,
+   "gain": 1.4
+  }
+ },
+ {
+  "name": "Smooth Melody",
+  "category": "Motion",
+  "sample": "Smooth Melody.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 15.0,
+   "fine": 0.0,
+   "incoherence": 0.15,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 600.0,
+   "retrigger": 1.0,
+   "root": 50.0,
+   "speed": 0.75,
+   "transient": 0.6,
+   "vel_start": 0.3
+  }
+ },
+ {
+  "name": "Clean Sub",
+  "category": "Bass",
+  "sample": "Clean Sub.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 4.0,
+   "fine": -31.0,
+   "incoherence": 0.0,
+   "loop_mode": 0.0,
+   "position": 0.0,
+   "release": 500.0,
+   "retrigger": 1.0,
+   "root": 37.0,
+   "speed": 1.0,
+   "transient": 0.8,
+   "vel_bright": 0.3
+  }
+ },
+ {
+  "name": "Plant 808",
+  "category": "Bass",
+  "sample": "Plant 808.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 4.0,
+   "fine": 0.0,
+   "incoherence": 0.0,
+   "loop_mode": 2.0,
+   "position": 0.0,
+   "release": 800.0,
+   "retrigger": 1.0,
+   "root": 28.0,
+   "speed": 1.0,
+   "transient": 0.8,
+   "vel_bright": 0.3
+  }
+ },
+ {
+  "name": "Bass Pad",
+  "category": "Bass",
+  "sample": "Bass Pad.flac",
+  "fft_size": 2048,
+  "params": {
+   "attack": 60.0,
+   "fine": 0.0,
+   "incoherence": 0.2,
+   "loop_mode": 1.0,
+   "position": 0.0,
+   "release": 900.0,
+   "retrigger": 1.0,
+   "root": 37.0,
+   "speed": 0.5,
+   "transient": 0.8,
+   "vel_bright": 0.3
+  }
+ }
+]

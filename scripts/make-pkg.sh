@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds a universal (Apple Silicon + Intel) macOS installer for PV Synth:
 #   target/pkg/PV-Synth-<version>-universal.pkg
-# It installs only the plugins:
+# It installs the plugins and the factory sounds' samples:
 #   /Library/Audio/Plug-Ins/VST3/PV Synth.vst3
 #   /Library/Audio/Plug-Ins/CLAP/PV Synth.clap
+#   /Library/Application Support/SpaceKidLabs/PV Synth/Sounds/*.flac
 # The standalone app is left out on purpose (build it with
 # `cargo run --release --features standalone --bin pvsynth_standalone`).
 #
@@ -33,6 +34,11 @@ rm -rf "$OUT_DIR"
 mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
 cp -R "target/bundled/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
 cp -R "target/bundled/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
+SOUNDS="$STAGE/Library/Application Support/SpaceKidLabs/PV Synth/Sounds"
+mkdir -p "$SOUNDS"
+cp Sounds/*.flac "$SOUNDS/"
+# Every factory sound's sample must be there.
+python3 -c 'import json,sys,os; d=sys.argv[1]; missing=[s["sample"] for s in json.load(open("Sounds/factory.json")) if not os.path.isfile(os.path.join(d,s["sample"]))]; sys.exit("missing: "+", ".join(missing) if missing else 0)' "$SOUNDS"
 
 for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap"; do
   bin="$bundle/Contents/MacOS/$NAME"
