@@ -6,7 +6,8 @@
 //! `https://spacekidlabs.com/api/update/<slug>` for the latest release, at most
 //! once a day (the answer is kept in `updates.json` in the plugin's settings
 //! folder). If it is newer than this build, a small banner at the bottom of the
-//! window links to the GitHub release page. Nothing runs on the audio thread,
+//! window links to the GitHub release page (on Windows, to the Windows zip on
+//! the windows-test pre-release). Nothing runs on the audio thread,
 //! and when the site can't be reached nothing is shown.
 //!
 //! The request goes through the system's `curl` (built into macOS and
@@ -241,8 +242,9 @@ fn settings_file(name: &str) -> Option<PathBuf> {
     base.map(|b| b.join("SpaceKidLabs").join(name).join("updates.json"))
 }
 
-/// The latest version and its release page, or `None` when the site can't be
-/// reached or answers something unexpected.
+/// The latest version and where to get it, or `None` when the site can't be
+/// reached or answers something unexpected. On Windows that is the Windows zip,
+/// when the site knows one; elsewhere the release page.
 fn fetch(slug: &str) -> Option<(String, String)> {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     cmd.args(["-fsSL", "--max-time", "10", &format!("{API}{slug}")]);
@@ -253,7 +255,12 @@ fn fetch(slug: &str) -> Option<(String, String)> {
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let latest = v.get("latest")?.as_str()?.to_owned();
-    let url = v.get("url")?.as_str()?.to_owned();
+    let page = v.get("url")?.as_str()?.to_owned();
+    let windows = v.get("windows").and_then(|w| w.as_str()).map(str::to_owned);
+    let url = match windows {
+        Some(zip) if cfg!(windows) => zip,
+        _ => page,
+    };
     // Only ever open a GitHub release page of ours.
     if !url.starts_with("https://github.com/SpacekidLabs/") {
         return None;
