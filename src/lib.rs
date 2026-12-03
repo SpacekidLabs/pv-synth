@@ -21,6 +21,7 @@ pub mod loader;
 pub mod pitch;
 pub mod stft;
 pub mod tuning;
+mod update_check;
 
 use analysis::Analysis;
 use atomic_float::AtomicF32;

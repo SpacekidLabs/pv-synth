@@ -20,6 +20,7 @@ use nih_plug_egui::{
     },
 };
 use nih_plug_egui::EguiState;
+use crate::update_check::{BannerStyle, UpdateCheck};
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -221,9 +222,9 @@ pub fn create(
     let reshaped = std::sync::atomic::AtomicBool::new(false);
     create_egui_editor(
         params.editor_state.clone(),
-        state,
+        (state, UpdateCheck::new("pv-synth", "PV Synth", env!("CARGO_PKG_VERSION"))),
         |ctx, _| apply_style(ctx),
-        move |ctx, setter, st| {
+        move |ctx, setter, (st, update)| {
             // A size saved by an older version (880 × 524) or out of range: ask for the
             // nearest one in today's shape, so nothing is cut off.
             let shaped = window_size_for(window.size().0 as f32);
@@ -237,6 +238,16 @@ pub fn create(
             }
             draw(ctx, setter, &params, &shared, &|task| executor.execute_background(task), st);
             resize_corner(ctx, &window);
+            // "Update available" banner (website#110).
+            update.show(
+                ctx,
+                BannerStyle {
+                    fill: PANEL,
+                    ink: TEXT,
+                    accent: ACCENT,
+                    line: EDGE,
+                },
+            );
         },
     )
 }
