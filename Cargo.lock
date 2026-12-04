@@ -2721,6 +2721,7 @@ dependencies = [
  "atomic_float",
  "base64",
  "cc",
+ "dispatch2",
  "nih_plug",
  "nih_plug_egui",
  "png",

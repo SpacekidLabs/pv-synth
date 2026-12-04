@@ -380,12 +380,10 @@ fn header(
                 .min_size(Vec2::new(0.0, 26.0)),
         );
         if load_button.clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Audio", &AUDIO_EXTENSIONS)
-                .pick_file()
-            {
-                load(Task::LoadFile(path));
-            }
+            open_dialog(ui.ctx());
+        }
+        if let Some(path) = PICKED.lock().unwrap().take() {
+            load(Task::LoadFile(path));
         }
         if loading {
             ui.spinner();
@@ -1648,6 +1646,35 @@ fn browser_contents(
         ui.add_space(4.0);
         ui.label(RichText::new(text).size(11.5).color(if *error { WARM } else { ICE }));
     }
+}
+
+/// The file dialog, opened on the next turn of the main queue. Never from inside the
+/// editor's frame: the dialog is modal, and when it takes focus the host tells the editor,
+/// which is still in its frame. That re-entry aborted Live (same crash as datamos#2).
+static DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The file chosen in the dialog, picked up by the next frame.
+static PICKED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+fn open_dialog(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if DIALOG_OPEN.swap(true, SeqCst) {
+        return;
+    }
+    let ctx = ctx.clone();
+    let pick = move || {
+        let path = rfd::FileDialog::new()
+            .add_filter("Audio", &AUDIO_EXTENSIONS)
+            .pick_file();
+        if let Some(path) = path {
+            *PICKED.lock().unwrap() = Some(path);
+            ctx.request_repaint();
+        }
+        DIALOG_OPEN.store(false, SeqCst);
+    };
+    #[cfg(target_os = "macos")]
+    dispatch2::DispatchQueue::main().exec_async(pick);
+    #[cfg(not(target_os = "macos"))]
+    std::thread::spawn(pick);
 }
 
 // ---------------------------------------------------------------------------------------------
