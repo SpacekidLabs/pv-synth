@@ -103,6 +103,8 @@ where
     bg_color: Rgba,
     close_requested: bool,
     repaint_after: Option<Instant>,
+    #[cfg(target_os = "windows")]
+    was_typing: bool,
 }
 
 impl<State, U> EguiWindow<State, U>
@@ -206,6 +208,8 @@ where
             bg_color,
             close_requested,
             repaint_after: Some(start_time),
+            #[cfg(target_os = "windows")]
+            was_typing: false,
         }
     }
 
@@ -410,18 +414,20 @@ where
             window.set_mouse_cursor(cursor_icon);
         }
 
-        // A temporary workaround for keyboard input not working sometimes in Windows.
-        // See https://github.com/BillyDM/egui-baseview/issues/20
-        #[cfg(feature = "windows_keyboard_workaround")]
+        // Local patch (Windows): the window takes keyboard focus only while a text field is
+        // being edited, then hands it back to the host's window. On Windows baseview passes
+        // no keys on to the host while it has focus, so holding focus any longer would take
+        // the spacebar and the computer keyboard away from the DAW. (Upstream's
+        // `windows_keyboard_workaround` also grabbed focus after every click on a control.)
+        #[cfg(target_os = "windows")]
         {
-            #[cfg(target_os = "windows")]
-            {
-                if !full_output.platform_output.events.is_empty()
-                    || full_output.platform_output.ime.is_some()
-                {
-                    window.focus();
-                }
+            let typing = full_output.platform_output.ime.is_some();
+            if typing && !window.has_focus() {
+                window.focus();
+            } else if !typing && self.was_typing && window.has_focus() {
+                crate::windows_focus::give_back(window);
             }
+            self.was_typing = typing;
         }
     }
 
