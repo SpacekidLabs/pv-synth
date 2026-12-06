@@ -970,6 +970,9 @@ impl Vst3Plugin for PvSynth {
 
 nih_export_clap!(PvSynth);
 nih_export_vst3!(PvSynth);
+// The AU: scripts/bundle-au.py puts this same library in PV Synth.component.
+#[cfg(target_os = "macos")]
+clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {

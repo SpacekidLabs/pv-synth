@@ -29,18 +29,20 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 
 ## Install
 
-You need a Mac (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments. There is no Audio Unit, so Logic Pro and GarageBand can't load it. The release is macOS only.
+You need a Mac (Apple Silicon or Intel) and a DAW that hosts VST3, CLAP or Audio Unit (AU) instruments, so Logic Pro and GarageBand work too. Windows test builds (VST3 + CLAP) are on the [windows-test](https://github.com/SpacekidLabs/pv-synth/releases/tag/windows-test) pre-release.
 
 1. Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/pv-synth/releases).
 2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
-3. Rescan plugins in your DAW. PV Synth shows up as an instrument, by *PVSYNTH*.
+3. Rescan plugins in your DAW. PV Synth shows up as an instrument, by *SpaceKidLabs*.
 
-It installs these two plugins and nothing else:
+It installs the three plugins and the factory sounds' samples, and nothing else:
 
 - `/Library/Audio/Plug-Ins/VST3/PV Synth.vst3`
 - `/Library/Audio/Plug-Ins/CLAP/PV Synth.clap`
+- `/Library/Audio/Plug-Ins/Components/PV Synth.component` (the AU)
+- `/Library/Application Support/SpaceKidLabs/PV Synth/Sounds/`
 
-**To uninstall**, delete those two files and rescan. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW lists PV Synth twice.
+**To uninstall**, delete those and rescan. If you also copied an earlier build into `~/Library/Audio/Plug-Ins/` by hand, remove it, or your DAW lists PV Synth twice.
 
 ### Tested with
 
@@ -211,7 +213,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 - The sample is stored in the project: about 25 MB for 3 minutes of 16-bit stereo, less for MP3 and OGG, more for 24-bit and float files.
 - Mono or stereo only. Files with more channels are folded down to stereo.
 - Aftertouch and the mod wheel aren't mapped yet.
-- No Audio Unit (so no Logic Pro or GarageBand), and no Windows or Linux release.
+- No Linux build, and Windows is a test build so far.
 
 ## Credits
 

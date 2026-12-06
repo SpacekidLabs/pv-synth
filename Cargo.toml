@@ -38,6 +38,9 @@ rfd = "0.15"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
+# The AU (Audio Unit): adds an AUv2 entry point that wraps this library's own
+# CLAP entry (pv-synth#24). Only the auv2 part: nih-plug already makes the VST3.
+clap-wrapper = { version = "=0.3.1", default-features = false, features = ["auv2"] }
 
 [build-dependencies]
 cc = "1"
@@ -63,6 +66,10 @@ strip = "none"
 # (which baseview already supports on macOS and Windows) into egui. See vendor/egui-baseview/src/window.rs.
 # Lets the editor request its own window size and fixes resizing on Retina screens and in
 # Live (see vendor/nih_plug_egui/PVSYNTH-PATCH.md, same patch as BIRD and GENDY).
+# The AU said "no" after resizing its window (see vendor/clap-wrapper/PATCH.md).
+[patch.crates-io]
+clap-wrapper = { path = "vendor/clap-wrapper" }
+
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 

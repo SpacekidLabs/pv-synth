@@ -4,6 +4,7 @@
 # It installs the plugins and the factory sounds' samples:
 #   /Library/Audio/Plug-Ins/VST3/PV Synth.vst3
 #   /Library/Audio/Plug-Ins/CLAP/PV Synth.clap
+#   /Library/Audio/Plug-Ins/Components/PV Synth.component (AU, for Logic Pro)
 #   /Library/Application Support/SpaceKidLabs/PV Synth/Sounds/*.flac
 # The standalone app is left out on purpose (build it with
 # `cargo run --release --features standalone --bin pvsynth_standalone`).
@@ -29,18 +30,21 @@ PKG_NAME="PV-Synth-$VERSION-universal.pkg"
 if [[ "${1:-}" != "--skip-build" ]]; then
   cargo xtask bundle-universal pvsynth --release
 fi
+# the AU is the CLAP's own (universal) library in a .component
+/usr/bin/python3 scripts/bundle-au.py
 
 rm -rf "$OUT_DIR"
-mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
+mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$STAGE/Library/Audio/Plug-Ins/Components" "$RES"
 cp -R "target/bundled/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
 cp -R "target/bundled/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
+cp -R "target/bundled/$NAME.component" "$STAGE/Library/Audio/Plug-Ins/Components/"
 SOUNDS="$STAGE/Library/Application Support/SpaceKidLabs/PV Synth/Sounds"
 mkdir -p "$SOUNDS"
 cp Sounds/*.flac "$SOUNDS/"
 # Every factory sound's sample must be there.
 python3 -c 'import json,sys,os; d=sys.argv[1]; missing=[s["sample"] for s in json.load(open("Sounds/factory.json")) if not os.path.isfile(os.path.join(d,s["sample"]))]; sys.exit("missing: "+", ".join(missing) if missing else 0)' "$SOUNDS"
 
-for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap"; do
+for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/Components/$NAME.component"; do
   bin="$bundle/Contents/MacOS/$NAME"
   # Both architectures must be present, or Intel (or Apple Silicon) users get a plugin that won't load.
   archs="$(lipo -archs "$bin")"
@@ -94,7 +98,7 @@ cat > "$OUT_DIR/distribution.xml" <<EOF
   <choices-outline>
     <line choice="plugins"/>
   </choices-outline>
-  <choice id="plugins" title="$NAME (VST3 + CLAP)">
+  <choice id="plugins" title="$NAME (VST3 + CLAP + AU)">
     <pkg-ref id="$PKG_ID.plugins"/>
   </choice>
   <pkg-ref id="$PKG_ID.plugins" version="$VERSION" onConclusion="none">plugins.pkg</pkg-ref>

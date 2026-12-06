@@ -7,6 +7,7 @@
 - baseview: MIT or Apache-2.0. https://github.com/RustAudio/baseview
 - Symphonia (audio decoding): MPL-2.0, used unmodified. The source of the exact versions is on crates.io, and the repository is https://github.com/pdeljanov/Symphonia. The published 0.5 crates leave out the licence file, so its text is in `licenses/MPL-2.0.txt`.
 - RustFFT, RealFFT: MIT or Apache-2.0 (RustFFT), MIT (RealFFT). https://github.com/ejmahler/RustFFT, https://github.com/HEnquist/realfft
+- The AU (macOS): the clap-wrapper crate 0.3.1 (MIT or Apache-2.0), which compiles free-audio clap-wrapper and the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0) and ghc::filesystem (MIT) into the library. Vendored in `vendor/clap-wrapper/` with one line changed (see its `PATCH.md`). https://github.com/blepfx/clap-wrapper-rs
 - MTS-ESP client SDK: permissive ODDSound licence, vendored unmodified at commit f214739b8832e7f297cb9970d0c0efbf783f1462. https://github.com/ODDSound/MTS-ESP. Sources and licence are in `vendor/mts-esp/`; the optional shared libMTS runtime is installed separately.
 
 The interface uses egui's bundled fonts:

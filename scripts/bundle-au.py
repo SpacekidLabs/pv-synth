@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+"""Make target/bundled/PV Synth.component (the AU) from the CLAP that
+`cargo xtask bundle pvsynth --release` (or bundle-universal) built.
+
+    cargo xtask bundle pvsynth --release && scripts/bundle-au.py
+
+The same library carries the AUv2 entry point (clap-wrapper, see src/lib.rs),
+so the CLAP's binary, universal or not, is the AU's. Does not install. Signed
+ad hoc, like the VST3 and CLAP. pv-synth#24.
+"""
+import pathlib, plistlib, re, shutil, subprocess
+
+root = pathlib.Path(__file__).resolve().parent.parent
+version = re.search(r'^version = "(.*)"', (root / 'Cargo.toml').read_text(), re.M).group(1)
+lib = root / 'target' / 'bundled' / 'PV Synth.clap' / 'Contents' / 'MacOS' / 'PV Synth'
+out = root / 'target' / 'bundled' / 'PV Synth.component'
+
+shutil.rmtree(out, ignore_errors=True)
+(out / 'Contents' / 'MacOS').mkdir(parents=True)
+shutil.copy2(lib, out / 'Contents' / 'MacOS' / 'PV Synth')
+major, minor, patch = (int(n) for n in version.split('.'))
+info = dict(
+    CFBundleDevelopmentRegion='English', CFBundleIdentifier='com.spacekidlabs.pvsynth.component',
+    CFBundleName='PV Synth', CFBundleDisplayName='PV Synth', CFBundleExecutable='PV Synth',
+    CFBundlePackageType='BNDL', CFBundleShortVersionString=version, CFBundleVersion=version,
+    NSHighResolutionCapable=True, LSMinimumSystemVersion='11.0',
+    AudioComponents=[dict(
+        name='SpaceKidLabs: PV Synth', description='Real-time phase vocoder synthesizer',
+        factoryFunction='GetPluginFactoryAUV2', type='aumu', subtype='PvSy', manufacturer='SpKL',
+        version=major * 65536 + minor * 256 + patch, sandboxSafe=True)],
+)
+with (out / 'Contents' / 'Info.plist').open('wb') as f:
+    plistlib.dump(info, f)
+(out / 'Contents' / 'PkgInfo').write_text('BNDL????')
+subprocess.run(['codesign', '--force', '--sign', '-', str(out)], check=True)
+print(f'Created an AU bundle at {out}')
