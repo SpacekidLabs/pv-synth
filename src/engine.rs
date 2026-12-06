@@ -71,6 +71,15 @@ pub struct HopParams {
     pub detune: f32,
     /// How far apart the copies are panned, 0..1 (equal power).
     pub width: f32,
+    /// 0 = sample A, 1 = sample B (pv-synth#25). Does nothing without a B.
+    pub morph: f32,
+    /// Morph keeps A's motion and fine structure and only moves its colour (envelope) to B's,
+    /// instead of blending both.
+    pub morph_colour: bool,
+    /// What velocity adds to Morph, -1..1; see [`by_velocity`].
+    pub velocity_morph: f32,
+    /// Semitones B moves by to sit at A's pitch.
+    pub morph_shift: f32,
 }
 
 /// The share of an effect a note gets: for a positive amount harder notes get more of it, for a
@@ -103,6 +112,10 @@ impl Default for HopParams {
             unison: 1,
             detune: 0.0,
             width: 0.0,
+            morph: 0.0,
+            morph_colour: false,
+            velocity_morph: 0.0,
+            morph_shift: 0.0,
         }
     }
 }
@@ -334,6 +347,8 @@ struct Voice {
     tune: f32,
     /// Incoherence added by velocity.
     smear: f32,
+    /// Morph added by velocity.
+    morph: f32,
     /// Gain per bin, if velocity tilts this note's spectrum.
     tilt: Vec<f32>,
     tilted: bool,
@@ -369,6 +384,7 @@ impl Voice {
             ratio: 1.0,
             tune: 1.0,
             smear: 0.0,
+            morph: 0.0,
             tilt: vec![1.0; bins],
             tilted: false,
             follow_master: false,
@@ -424,6 +440,11 @@ struct Scratch {
     /// Log envelope at the source bins, and where each target bin should end up.
     env_src: Vec<f32>,
     env_dst: Vec<f32>,
+    /// This frame's log envelope (ENV_POINTS), and sample B's.
+    env_cur: Vec<f32>,
+    env_b: Vec<f32>,
+    /// While blending: B is the stronger side at this source bin.
+    from_b: Vec<bool>,
     rand_noise: Vec<f32>,
     rand_incoh: Vec<f32>,
     spectrum: Vec<Complex32>,
@@ -446,6 +467,8 @@ impl Scratch {
 
 pub struct Engine {
     analysis: Option<Box<Analysis>>,
+    /// Sample B, to morph into (same FFT size and rate as A, or it's left out).
+    analysis_b: Option<Box<Analysis>>,
     tables: Vec<SizeTables>,
     size_idx: usize,
     scratch: Scratch,
@@ -497,6 +520,7 @@ impl Engine {
         let bins = stft::num_bins(MAX_FFT_SIZE);
         Self {
             analysis: None,
+            analysis_b: None,
             tables,
             size_idx: 0,
             scratch: Scratch {
@@ -509,6 +533,9 @@ impl Engine {
                 map_src: vec![0; bins],
                 env_src: vec![0.0; bins],
                 env_dst: vec![0.0; bins],
+                env_cur: vec![0.0; ENV_POINTS],
+                env_b: vec![0.0; ENV_POINTS],
+                from_b: vec![false; bins],
                 rand_noise: vec![0.0; bins],
                 rand_incoh: vec![0.0; bins],
                 spectrum: vec![Complex32::default(); bins],
@@ -541,6 +568,11 @@ impl Engine {
         let old = self.analysis.replace(analysis);
         self.reset();
         old
+    }
+
+    /// Set or clear sample B. Returns the old one, to be freed off the audio thread.
+    pub fn set_analysis_b(&mut self, analysis: Option<Box<Analysis>>) -> Option<Box<Analysis>> {
+        std::mem::replace(&mut self.analysis_b, analysis)
     }
 
     pub fn has_sample(&self) -> bool {
@@ -850,6 +882,7 @@ impl Engine {
         // The drone has no velocity.
         let vel = |amount: f32| if note == DRONE_NOTE { 0.0 } else { by_velocity(amount, velocity) };
         v.smear = vel(p.velocity_smear);
+        v.morph = if note == DRONE_NOTE { 0.0 } else { by_velocity(p.velocity_morph, velocity) };
         // Brightness pivots around the middle velocity, so it needs no offset.
         let tilt = if note == DRONE_NOTE { 0.0 } else { p.velocity_bright * (2.0 * velocity - 1.0) };
         v.tilted = tilt != 0.0;
@@ -1078,6 +1111,12 @@ impl Engine {
         }
 
         let copies = v.copies;
+        let morph = (p.morph + v.morph).clamp(0.0, 1.0);
+        let b = self
+            .analysis_b
+            .as_deref()
+            .filter(|b| morph > 0.0 && b.fft_size == n && b.num_frames > 1 && b.sample_rate == a.sample_rate);
+        let shift = 2f32.powf(p.morph_shift.clamp(-36.0, 36.0) / 12.0);
         if copies > 1 {
             for out in &mut v.out {
                 out[..hop].fill(0.0);
@@ -1118,16 +1157,21 @@ impl Engine {
                 }
 
                 // Envelope to take off each source bin and to put on each target bin.
-                if shape {
+                if shape || b.is_some() {
                     let (e0, e1) = (a.envelope(c, i0), a.envelope(c, i1));
-                    let at = |bin: f32| -> f32 {
-                        let x = (bin * (ENV_POINTS - 1) as f32 / (bins - 1) as f32).min((ENV_POINTS - 1) as f32);
-                        let g = (x as usize).min(ENV_POINTS - 2);
-                        let f = x - g as f32;
-                        let lo = e0[g] + (e1[g] - e0[g]) * frac;
-                        let hi = e0[g + 1] + (e1[g + 1] - e0[g + 1]) * frac;
-                        lo + (hi - lo) * f
-                    };
+                    for (g, env) in s.env_cur.iter_mut().enumerate() {
+                        *env = e0[g] + (e1[g] - e0[g]) * frac;
+                    }
+                }
+                let mut frame_b = 0;
+                if let Some(b) = b {
+                    // B by its relative position, so samples of any length line up.
+                    let pos_b = pos / (a.num_frames - 1).max(1) as f64 * (b.num_frames - 1) as f64;
+                    frame_b = morph_frame(s, bins, b, c.min(b.num_channels - 1), pos_b, morph, p.morph_colour, shift);
+                }
+                if shape {
+                    let env = &s.env_cur;
+                    let at = |bin: f32| env_at(env, bin, bins);
                     for k in 0..bins {
                         s.env_src[k] = at(k as f32);
                         s.env_dst[k] = at(k as f32 / formant_ratio);
@@ -1202,6 +1246,29 @@ impl Engine {
                 }
 
                 // --- 5. Phase: vertical reset or horizontal integration (spins even when frozen) ---
+                if let (Some(b), false) = (b, p.morph_colour) {
+                    for t in 0..bins {
+                        let src = s.map_src[t];
+                        phase[t] = if reset_frame.is_some() && src != u32::MAX {
+                            s.src_phase[src as usize]
+                        } else {
+                            stft::princarg(phase[t] + s.map_adv[t])
+                        };
+                    }
+                    let df_a = a.dphi_f(c, i0);
+                    let df_b = b.dphi_f(c.min(b.num_channels - 1), frame_b);
+                    lock_phases(&mut phase[..bins], &s.map_mag[..bins], &s.map_src[..bins], &s.from_b, df_a, df_b, shift);
+                    for t in 0..bins {
+                        if s.map_mag[t] < noise_floor {
+                            phase[t] = s.rand_noise[t] * PI;
+                        }
+                        if need_incoh {
+                            phase[t] = stft::princarg(phase[t] + incoherence * s.rand_incoh[t] * PI);
+                        }
+                        let gain = if v.tilted { v.tilt[t] } else { 1.0 };
+                        s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
+                    }
+                } else {
                 for t in 0..bins {
                     let src = s.map_src[t];
                     phase[t] = if reset_frame.is_some() && src != u32::MAX {
@@ -1218,6 +1285,7 @@ impl Engine {
                     }
                     let gain = if v.tilted { v.tilt[t] } else { 1.0 };
                     s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
+                }
                 }
 
                 // --- 7. IFFT, synthesis window, overlap-add ---
@@ -1243,6 +1311,135 @@ impl Engine {
                 dst[0][..hop].copy_from_slice(&src[0][..hop]);
             }
         }
+    }
+}
+
+/// The log envelope `env` (ENV_POINTS over the spectrum) at fractional `bin`.
+#[inline]
+fn env_at(env: &[f32], bin: f32, bins: usize) -> f32 {
+    let x = (bin * (ENV_POINTS - 1) as f32 / (bins - 1) as f32).min((ENV_POINTS - 1) as f32);
+    let g = (x as usize).min(ENV_POINTS - 2);
+    let f = x - g as f32;
+    let lo = env[g];
+    let hi = env[g + 1];
+    lo + (hi - lo) * f
+}
+
+/// Most Blend moves either sample's partials towards the shared formants, in dB.
+const MORPH_SHAPE_DB: f32 = 12.0;
+
+/// Morph this frame of A (`s.mag`, `s.adv`, `s.env_cur`) towards sample B's frame at `pos_b`.
+///
+/// Each spectrum is a log envelope (the formants) over its partials. The envelope moves in the
+/// log domain, so formants glide rather than crossfade.
+/// - Blend: each sample's partials are pulled towards that gliding envelope (by at most
+///   [`MORPH_SHAPE_DB`], so where only one of them has anything it simply fades), then mixed by
+///   power, and the frame keeps the power between A's and B's: no dip in the middle. Each bin's
+///   phase advance comes from the stronger side, so it resynthesises as one sound.
+/// - Colour: A's partials and phases, under the gliding envelope: A, coloured by B's formants.
+///
+/// B is moved by `shift` (its partials, not its formants) to sit at A's pitch.
+#[allow(clippy::too_many_arguments)]
+/// Returns the B frame it read, for phase locking.
+fn morph_frame(s: &mut Scratch, bins: usize, b: &Analysis, cb: usize, pos_b: f64, m: f32, colour: bool, shift: f32) -> usize {
+    let j0 = (pos_b.floor() as usize).min(b.num_frames - 1);
+    let j1 = (j0 + 1).min(b.num_frames - 1);
+    let fb = (pos_b - j0 as f64) as f32;
+    let (e0, e1) = (b.envelope(cb, j0), b.envelope(cb, j1));
+    for (g, env) in s.env_b.iter_mut().enumerate() {
+        *env = e0[g] + (e1[g] - e0[g]) * fb;
+    }
+    let (m0, m1) = (b.mag(cb, j0), b.mag(cb, j1));
+    let (d0, d1) = (b.dphi_t(cb, j0), b.dphi_t(cb, j1));
+    let limit = MORPH_SHAPE_DB * std::f32::consts::LN_10 / 20.0;
+    let (mut power_a, mut power_b, mut power_out) = (0.0f32, 0.0f32, 0.0f32);
+    for k in 0..bins {
+        let env_a = env_at(&s.env_cur, k as f32, bins);
+        let env_b = env_at(&s.env_b, k as f32, bins);
+        let env = env_a + (env_b - env_a) * m;
+        if colour {
+            s.mag[k] *= (env - env_a).exp();
+            continue;
+        }
+        // B's partials at k came from k / shift; its formants stay put.
+        let src = k as f32 / shift;
+        let (mag_b, adv_b) = if src < (bins - 1) as f32 {
+            let j = src as usize;
+            let t = src - j as f32;
+            let at = |x: usize| (m0[x] + (m1[x] - m0[x]) * fb, d0[x] + (d1[x] - d0[x]) * fb);
+            let (ma, da) = at(j);
+            let (mb, db) = at(j + 1);
+            (ma + (mb - ma) * t, (da + (db - da) * t) * shift)
+        } else {
+            (0.0, 0.0)
+        };
+        let mag_a = s.mag[k];
+        power_a += mag_a * mag_a;
+        power_b += mag_b * mag_b;
+        let shaped_a = mag_a * (env - env_a).clamp(-limit, limit).exp();
+        let shaped_b = mag_b * (env - env_at(&s.env_b, src, bins)).clamp(-limit, limit).exp();
+        let wa = (1.0 - m) * shaped_a * shaped_a;
+        let wb = m * shaped_b * shaped_b;
+        s.mag[k] = (wa + wb).sqrt();
+        power_out += wa + wb;
+        s.from_b[k] = wb > wa;
+        if wb > wa {
+            s.adv[k] = adv_b;
+        }
+    }
+    if !colour && power_out > 0.0 {
+        let level = (((1.0 - m) * power_a + m * power_b) / power_out).sqrt();
+        for mag in &mut s.mag[..bins] {
+            *mag *= level;
+        }
+    }
+    for (a, &b) in s.env_cur.iter_mut().zip(&s.env_b) {
+        *a += (b - *a) * m;
+    }
+    j0
+}
+
+/// Identity phase locking (Laroche & Dolson) for a blended frame: the bins around each peak
+/// take the peak's phase plus the analysis phase steps of the sample that peak came from.
+/// Without it, bins that switch between A's and B's phases start out of step and cancel.
+#[allow(clippy::too_many_arguments)]
+fn lock_phases(phase: &mut [f32], mag: &[f32], src: &[u32], from_b: &[bool], df_a: &[f32], df_b: &[f32], shift: f32) {
+    let bins = mag.len();
+    let step = |side_b: bool, k: usize| -> f32 {
+        if side_b {
+            df_b[((k as f32 / shift).round() as usize).min(bins - 1)]
+        } else {
+            df_a[k]
+        }
+    };
+    let mut k = 0;
+    while k < bins {
+        let peak = (k..bins).find(|&j| is_peak(mag, j)).unwrap_or(bins - 1);
+        let next = (peak + 1..bins).find(|&j| is_peak(mag, j)).unwrap_or(bins);
+        let end = if next == bins { bins } else { (peak + next).div_ceil(2) };
+        let sp = src[peak];
+        if sp != u32::MAX && mag[peak] > 0.0 {
+            let side = from_b[sp as usize];
+            let (mut up, mut prev) = (phase[peak], sp as usize);
+            for t in peak + 1..end {
+                if src[t] as usize != prev + 1 {
+                    break;
+                }
+                prev += 1;
+                up += step(side, prev);
+                phase[t] = stft::princarg(up);
+            }
+            let (mut down, mut prev) = (phase[peak], sp as usize);
+            for t in (k..peak).rev() {
+                if src[t] == u32::MAX || src[t] as usize + 1 != prev {
+                    break;
+                }
+                down -= step(side, prev);
+                prev -= 1;
+                phase[t] = stft::princarg(down);
+            }
+        }
+        k = end;
     }
 }
 
@@ -2155,5 +2352,92 @@ mod tests {
             assert!(both.abs() < 2.5, "{copies} copies wide: {both:+.1} dB");
             assert!(correlation(&l, &r) < 0.8, "{copies} copies: correlation {}", correlation(&l, &r));
         }
+    }
+
+    /// Power of `x` at `hz` (Goertzel).
+    fn power_at(x: &[f32], hz: f32, sr: f32) -> f32 {
+        let w = TAU * hz / sr;
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for &v in x {
+            let s0 = v as f64 + 2.0 * (w as f64).cos() * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        ((s1 * s1 + s2 * s2 - 2.0 * (w as f64).cos() * s1 * s2) / (x.len() as f64).powi(2)) as f32
+    }
+
+    /// A drone of A morphed towards B, left channel after it settles.
+    fn morph_drone(a: Vec<f32>, b: Option<Vec<f32>>, sr: f32, p: HopParams) -> Vec<f32> {
+        let mut e = engine_with(a, 2048, sr);
+        if let Some(b) = b {
+            e.set_analysis_b(Some(Box::new(Analysis::compute(&[b], 2048, sr))));
+        }
+        e.set_drone(true, &p);
+        let out: Vec<f32> = (0..60_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+        out[8_000..56_000].to_vec()
+    }
+
+    #[test]
+    fn morph_zero_or_no_b_is_just_a() {
+        let sr = 48_000.0;
+        let p = params(1.0, false);
+        let alone = morph_drone(sine(440.0, sr, 96_000), None, sr, p);
+        let with_b = morph_drone(sine(440.0, sr, 96_000), Some(sine(660.0, sr, 50_000)), sr, p);
+        assert_eq!(alone, with_b);
+        let no_b = morph_drone(sine(440.0, sr, 96_000), None, sr, HopParams { morph: 0.7, ..p });
+        assert_eq!(alone, no_b);
+    }
+
+    #[test]
+    fn blend_moves_from_a_to_b_without_a_dip() {
+        let sr = 48_000.0;
+        let a = morph_drone(sine(440.0, sr, 96_000), None, sr, params(1.0, false));
+        let level = rms(&a);
+        for (morph, share_b) in [(0.25, (0.05, 0.5)), (0.5, (0.3, 0.85)), (0.75, (0.5, 0.99)), (1.0, (0.95, 1.0))] {
+            let p = HopParams { morph, ..params(1.0, false) };
+            // B is shorter: it's read by relative position.
+            let out = morph_drone(sine(440.0, sr, 96_000), Some(sine(660.0, sr, 50_000)), sr, p);
+            let (pa, pb) = (power_at(&out, 440.0, sr), power_at(&out, 660.0, sr));
+            let share = pb / (pa + pb);
+            assert!(share > share_b.0 && share <= share_b.1, "morph {morph}: B has {share:.2} of the power");
+            let db = 20.0 * (rms(&out) / level).log10();
+            assert!(db.abs() < 1.0, "morph {morph}: {db:+.1} dB");
+        }
+    }
+
+    #[test]
+    fn b_moves_to_a_pitch() {
+        let sr = 48_000.0;
+        // B a fifth below; shifted up 7 semitones it lands on A's 440.
+        let b = sine(440.0 * 2f32.powf(-7.0 / 12.0), sr, 96_000);
+        let p = HopParams { morph: 1.0, morph_shift: 7.0, ..params(1.0, false) };
+        let out = morph_drone(sine(440.0, sr, 96_000), Some(b), sr, p);
+        assert!((zc_freq(&out, sr) - 440.0).abs() < 3.0, "{}", zc_freq(&out, sr));
+    }
+
+    #[test]
+    fn colour_keeps_a_partials_under_b_formants() {
+        let sr = 48_000.0;
+        // A: bright, every harmonic at the same level. B: dull, the same pitch rolled off.
+        let tone = |roll: f32| -> Vec<f32> {
+            (0..96_000)
+                .map(|i| {
+                    (1..30)
+                        .map(|h| 0.05 / (h as f32).powf(roll) * (TAU * 110.0 * h as f32 * i as f32 / sr).sin())
+                        .sum()
+                })
+                .collect()
+        };
+        let bright = |x: &[f32]| power_at(x, 2_200.0, sr) / power_at(x, 220.0, sr);
+        let a = morph_drone(tone(0.0), None, sr, params(1.0, false));
+        let p = HopParams { morph: 1.0, morph_colour: true, ..params(1.0, false) };
+        // B an octave higher: its partials must not come through in Colour.
+        let b: Vec<f32> = (0..96_000)
+            .map(|i| (1..15).map(|h| 0.05 / (h as f32).powf(2.5) * (TAU * 220.0 * h as f32 * i as f32 / sr).sin()).sum())
+            .collect();
+        let out = morph_drone(tone(0.0), Some(b), sr, p);
+        assert!(bright(&out) < bright(&a) * 0.05, "{} vs {}", bright(&out), bright(&a));
+        // A's 110 Hz is still there (B has nothing at 110).
+        assert!(power_at(&out, 110.0, sr) > 0.1 * power_at(&out, 220.0, sr));
     }
 }

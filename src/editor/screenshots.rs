@@ -134,6 +134,7 @@ fn render_readme_screenshots() {
                 unison: 3,
                 detune_cents: 14.0,
                 width: 0.7,
+                morph: 0.4,
                 attack_ms: 40.0,
                 release_ms: 1200.0,
                 ..Default::default()
@@ -207,6 +208,21 @@ fn render_readme_screenshots() {
             pitch: info.pitch,
         };
         shared.playhead.store(scene.playhead, Ordering::Relaxed);
+        if scene.file == "screenshot-notes.png" {
+            // A struck metal bar as sample B, to morph into.
+            let bell: Vec<f32> = (0..(sr * 4.0) as usize)
+                .map(|i| {
+                    let t = i as f32 / sr;
+                    [523.0, 1414.0, 2731.0].iter().map(|f| 0.3 * (TAU * f * t).sin()).sum::<f32>() * (-t * 1.3).exp()
+                })
+                .collect();
+            *shared.info_b.lock().unwrap() = SampleInfo {
+                status: "Metal Bar.wav — 4.00 s, 1 ch, 48000 Hz".into(),
+                overview: loader::overview(&[bell], crate::OVERVIEW_BUCKETS),
+                duration_secs: 4.0,
+                ..Default::default()
+            };
+        }
         let mut held = 0u128;
         for (slot, &(pos, note)) in shared.voice_playheads.iter().zip(scene.voices) {
             slot.store(pos, Ordering::Relaxed);
@@ -352,7 +368,7 @@ fn a_drag_while_armed_becomes_the_gesture() {
 fn clicking_the_suggestion_sets_root_and_fine() {
     let plugin = loaded_plugin();
     plugin.shared.info.lock().unwrap().pitch = Some(57.12);
-    let on_it = Pos2::new(700.0, 328.0);
+    let on_it = Pos2::new(700.0, 341.0);
     let params = PvParams::default();
     let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
     let root = params.root_note.preview_normalized(57);
@@ -575,7 +591,7 @@ fn render_site_screenshot() {
     let params = PvParams::from_defaults(defaults);
     params.sample.write().unwrap().fft_size = sound.fft_size;
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds").join(sound.sample.as_ref().unwrap());
-    crate::run_load(&shared, &params, Some(&file));
+    crate::run_load(&shared, &params, Some(&file), crate::Slot::A);
     assert!(!shared.info.lock().unwrap().error, "{}", shared.info.lock().unwrap().status);
     shared.playhead.store(0.46, Ordering::Relaxed);
     let voices: &[(f32, u8)] = &[(0.18, 48), (0.27, 55), (0.35, 60)];

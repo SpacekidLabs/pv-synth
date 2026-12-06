@@ -50,6 +50,17 @@ pub enum PlayMode {
     Drone,
 }
 
+/// How Morph moves from sample A to sample B.
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MorphMode {
+    /// Both samples' partials, A's fading as B's come in, under formants that glide.
+    #[name = "Blend"]
+    Blend,
+    /// A's partials and motion, coloured by B's formants.
+    #[name = "Colour"]
+    Colour,
+}
+
 /// What the playhead does at the end of the loop region.
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum LoopMode {
@@ -94,6 +105,9 @@ pub struct PvParams {
     editor_state: Arc<EguiState>,
     #[persist = "sample"]
     pub sample: Arc<RwLock<SampleSettings>>,
+    /// Sample B, for Morph. Its FFT size follows A's.
+    #[persist = "sample-b"]
+    pub sample_b: Arc<RwLock<SampleSettings>>,
     #[persist = "gesture"]
     pub gesture_path: Arc<RwLock<gesture::Path>>,
     /// The library sound last picked or saved (shown in the header). Empty if none.
@@ -161,6 +175,12 @@ pub struct PvParams {
     pub detune: FloatParam,
     #[id = "width"]
     pub width: FloatParam,
+    #[id = "morph"]
+    pub morph: FloatParam,
+    #[id = "morph_mode"]
+    pub morph_mode: EnumParam<MorphMode>,
+    #[id = "vel_morph"]
+    pub velocity_morph: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -245,6 +265,9 @@ pub(crate) struct ParamDefaults {
     pub unison: i32,
     pub detune_cents: f32,
     pub width: f32,
+    pub morph: f32,
+    pub morph_mode: MorphMode,
+    pub velocity_morph: f32,
 }
 
 impl Default for ParamDefaults {
@@ -280,6 +303,9 @@ impl Default for ParamDefaults {
             unison: 1,
             detune_cents: 12.0,
             width: 0.5,
+            morph: 0.0,
+            morph_mode: MorphMode::Blend,
+            velocity_morph: 0.0,
         }
     }
 }
@@ -295,6 +321,7 @@ impl PvParams {
         Self {
             editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
             sample: Arc::new(RwLock::new(SampleSettings::default())),
+            sample_b: Arc::new(RwLock::new(SampleSettings::default())),
             gesture_path: Arc::new(RwLock::new(gesture::Path::default())),
             sound_name: Arc::new(RwLock::new(String::new())),
 
@@ -418,6 +445,13 @@ impl PvParams {
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(0))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
+            morph: FloatParam::new("Morph", d.morph, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(30.0))
+                .with_unit(" %")
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage()),
+            morph_mode: EnumParam::new("Morph Mode", d.morph_mode),
+            velocity_morph: bipolar_param("Velocity to Morph", d.velocity_morph),
             formant: FloatParam::new("Formant", d.formant, FloatRange::Linear { min: -24.0, max: 24.0 })
                 .with_step_size(0.01)
                 .with_unit(" st")
@@ -462,12 +496,37 @@ pub struct Shared {
     /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
     gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
+    /// The same for sample B (`status` empty when there's none).
+    pub info_b: Mutex<SampleInfo>,
+    /// Each sample's detected pitch as a MIDI note, NaN if it has none: B moves to A's.
+    pitch_a: AtomicF32,
+    pitch_b: AtomicF32,
     /// (audio, fft size, sample rate) of what's loaded, to skip redundant reloads.
     loaded_key: Mutex<Option<(EmbeddedAudio, usize, u32)>>,
+    loaded_key_b: Mutex<Option<(EmbeddedAudio, usize, u32)>>,
     /// Held while loading: the host and the user may both ask at once.
     load_lock: Mutex<()>,
     to_audio: Mutex<rtrb::Producer<Box<Analysis>>>,
+    /// Sample B, or None to clear it.
+    to_audio_b: Mutex<rtrb::Producer<Option<Box<Analysis>>>>,
     garbage: Mutex<rtrb::Consumer<Box<Analysis>>>,
+}
+
+impl Shared {
+    /// Semitones sample B moves by to match A: A's detected pitch (or the root note if it has
+    /// none) less B's. Zero if B has no clear pitch.
+    pub fn morph_shift(&self, root: f32) -> f32 {
+        let a = self.pitch_a.load(Ordering::Relaxed);
+        let b = self.pitch_b.load(Ordering::Relaxed);
+        if b.is_nan() {
+            return 0.0;
+        }
+        (if a.is_nan() { root } else { a }) - b
+    }
+
+    pub fn has_sample_b(&self) -> bool {
+        self.info_b.lock().map(|i| !i.overview.is_empty()).unwrap_or(false)
+    }
 }
 
 /// A note event from the editor. `note == ALL_NOTES_OFF` releases every editor-played note.
@@ -513,6 +572,17 @@ pub enum Task {
     Load,
     /// Replace the sample with a file the user picked. If it can't be loaded, the old one stays.
     LoadFile(PathBuf),
+    /// The same for sample B.
+    LoadFileB(PathBuf),
+    /// Take sample B away.
+    ClearB,
+}
+
+/// Which sample a load is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Slot {
+    A,
+    B,
 }
 
 pub struct PvSynth {
@@ -520,6 +590,7 @@ pub struct PvSynth {
     shared: Arc<Shared>,
     engine: Engine,
     from_loader: rtrb::Consumer<Box<Analysis>>,
+    from_loader_b: rtrb::Consumer<Option<Box<Analysis>>>,
     to_garbage: rtrb::Producer<Box<Analysis>>,
     from_gui: rtrb::Consumer<GuiNote>,
     last_position: f32,
@@ -535,6 +606,7 @@ pub struct PvSynth {
 impl Default for PvSynth {
     fn default() -> Self {
         let (to_audio, from_loader) = rtrb::RingBuffer::new(4);
+        let (to_audio_b, from_loader_b) = rtrb::RingBuffer::new(4);
         let (to_garbage, garbage) = rtrb::RingBuffer::new(16);
         let (gui_notes, from_gui) = rtrb::RingBuffer::new(256);
         let params = PvParams::default();
@@ -562,13 +634,19 @@ impl Default for PvSynth {
                     status: "No sample loaded".into(),
                     ..Default::default()
                 }),
+                info_b: Mutex::new(SampleInfo::default()),
+                pitch_a: AtomicF32::new(f32::NAN),
+                pitch_b: AtomicF32::new(f32::NAN),
                 loaded_key: Mutex::new(None),
+                loaded_key_b: Mutex::new(None),
                 load_lock: Mutex::new(()),
                 to_audio: Mutex::new(to_audio),
+                to_audio_b: Mutex::new(to_audio_b),
                 garbage: Mutex::new(garbage),
             }),
             engine: Engine::new(),
             from_loader,
+            from_loader_b,
             to_garbage,
             from_gui,
             last_position: f32::NAN,
@@ -588,25 +666,37 @@ fn file_name(path: &Path) -> String {
 /// Decode, resample and analyse `file`, or the saved sample if there is none, then hand it to the
 /// audio thread. The saved sample changes only when that worked.
 /// Runs on a background thread (or synchronously from `initialize()` when restoring a project).
-fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
+fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>, slot: Slot) {
     // Free whatever the audio thread has handed back.
     if let Ok(mut g) = shared.garbage.lock() {
         while g.pop().is_ok() {}
     }
 
     let _busy = shared.load_lock.lock().unwrap();
-    let settings = params.sample.read().map(|s| s.clone()).unwrap_or_default();
+    let (slot_settings, slot_info, slot_key, slot_pitch) = match slot {
+        Slot::A => (&params.sample, &shared.info, &shared.loaded_key, &shared.pitch_a),
+        Slot::B => (&params.sample_b, &shared.info_b, &shared.loaded_key_b, &shared.pitch_b),
+    };
+    let mut settings = slot_settings.read().map(|s| s.clone()).unwrap_or_default();
+    // B is analysed at A's size, so their frames line up.
+    settings.fft_size = params.sample.read().map(|s| s.fft_size).unwrap_or(settings.fft_size);
     let host_sr = shared.host_sample_rate.load(Ordering::Relaxed);
     let key = |audio: EmbeddedAudio| (audio, settings.fft_size, host_sr as u32);
     let saved = settings.path.as_ref().map(PathBuf::from);
     if file.is_none() {
         match &settings.audio {
             Some(audio) => {
-                if shared.loaded_key.lock().unwrap().as_ref() == Some(&key(audio.clone())) {
+                if slot_key.lock().unwrap().as_ref() == Some(&key(audio.clone())) {
                     return;
                 }
             }
-            None if saved.is_none() => return,
+            None if saved.is_none() => {
+                // A project without a B, after one with: take B away.
+                if slot == Slot::B && slot_key.lock().unwrap().is_some() {
+                    clear_b(shared);
+                }
+                return;
+            }
             None => {}
         }
     }
@@ -615,7 +705,7 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
 
     shared.loading.store(true, Ordering::Release);
     {
-        let mut info = shared.info.lock().unwrap();
+        let mut info = slot_info.lock().unwrap();
         info.status = format!("Analysing {name}…");
         info.error = false;
     }
@@ -670,24 +760,23 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
                 },
             );
 
-            let pushed = shared
-                .to_audio
-                .lock()
-                .unwrap()
-                .push(Box::new(analysis))
-                .is_ok();
-            let mut info = shared.info.lock().unwrap();
+            let pushed = match slot {
+                Slot::A => shared.to_audio.lock().unwrap().push(Box::new(analysis)).is_ok(),
+                Slot::B => shared.to_audio_b.lock().unwrap().push(Some(Box::new(analysis))).is_ok(),
+            };
+            let mut info = slot_info.lock().unwrap();
             if pushed {
+                slot_pitch.store(pitch.unwrap_or(f32::NAN), Ordering::Relaxed);
                 info.status = status;
                 info.error = false;
                 info.overview = overview;
                 info.duration_secs = len as f32 / host_sr;
                 info.onsets = onsets;
                 info.pitch = pitch;
-                *shared.loaded_key.lock().unwrap() = Some(key(audio.clone()));
+                *slot_key.lock().unwrap() = Some(key(audio.clone()));
                 // Leave the settings alone if the host restored a project meanwhile; its own load
                 // comes next.
-                let mut sample = params.sample.write().unwrap();
+                let mut sample = slot_settings.write().unwrap();
                 if sample.path == settings.path && sample.audio == settings.audio {
                     sample.path = Some(source.to_string_lossy().into());
                     sample.audio = Some(audio);
@@ -698,7 +787,7 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
             }
         }
         Err(e) => {
-            let mut info = shared.info.lock().unwrap();
+            let mut info = slot_info.lock().unwrap();
             let kept = if file.is_some() && !info.overview.is_empty() {
                 ". The old sample stays."
             } else {
@@ -709,6 +798,15 @@ fn run_load(shared: &Shared, params: &PvParams, file: Option<&Path>) {
         }
     }
     shared.loading.store(false, Ordering::Release);
+}
+
+/// Take sample B away, everywhere.
+fn clear_b(shared: &Shared) {
+    if shared.to_audio_b.lock().unwrap().push(None).is_ok() {
+        *shared.loaded_key_b.lock().unwrap() = None;
+        *shared.info_b.lock().unwrap() = SampleInfo::default();
+        shared.pitch_b.store(f32::NAN, Ordering::Relaxed);
+    }
 }
 
 impl Plugin for PvSynth {
@@ -745,8 +843,21 @@ impl Plugin for PvSynth {
         let shared = self.shared.clone();
         let params = self.params.clone();
         Box::new(move |task| match task {
-            Task::Load => run_load(&shared, &params, None),
-            Task::LoadFile(path) => run_load(&shared, &params, Some(&path)),
+            Task::Load => {
+                run_load(&shared, &params, None, Slot::A);
+                run_load(&shared, &params, None, Slot::B);
+            }
+            Task::LoadFile(path) => {
+                run_load(&shared, &params, Some(&path), Slot::A);
+                // A new size for A means B again.
+                run_load(&shared, &params, None, Slot::B);
+            }
+            Task::LoadFileB(path) => run_load(&shared, &params, Some(&path), Slot::B),
+            Task::ClearB => {
+                let _busy = shared.load_lock.lock().unwrap();
+                *params.sample_b.write().unwrap() = SampleSettings::default();
+                clear_b(&shared);
+            }
         })
     }
 
@@ -796,6 +907,13 @@ impl Plugin for PvSynth {
                 }
             }
             self.engine.seek(self.params.position.value());
+        }
+        while let Ok(b) = self.from_loader_b.pop() {
+            if let Some(old) = self.engine.set_analysis_b(b) {
+                if let Err(rtrb::PushError::Full(old)) = self.to_garbage.push(old) {
+                    std::mem::forget(old);
+                }
+            }
         }
 
         // Moving the Position knob (or automating it) scrubs the playhead.
@@ -860,6 +978,10 @@ impl Plugin for PvSynth {
             unison: self.params.unison.value() as usize,
             detune: self.params.detune.value(),
             width: self.params.width.value(),
+            morph: self.params.morph.smoothed.next_step(buffer.samples() as u32),
+            morph_colour: self.params.morph_mode.value() == MorphMode::Colour,
+            velocity_morph: self.params.velocity_morph.value(),
+            morph_shift: self.shared.morph_shift(self.params.root_note.value() as f32),
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),
@@ -1064,7 +1186,7 @@ mod tests {
 
     /// Runs a load task and returns the loudest frequency of what reached the audio thread.
     fn load(plugin: &mut PvSynth, file: Option<&Path>) -> Option<f32> {
-        run_load(&plugin.shared.clone(), &plugin.params.clone(), file);
+        run_load(&plugin.shared.clone(), &plugin.params.clone(), file, Slot::A);
         next_hz(plugin)
     }
 

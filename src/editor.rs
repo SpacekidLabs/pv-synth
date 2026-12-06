@@ -66,6 +66,7 @@ mod palette {
     pub const WARM: Color32 = Color32::from_rgb(224, 83, 31);
     pub const ICE: Color32 = Color32::from_rgb(14, 138, 110);
     pub const VIOLET: Color32 = Color32::from_rgb(122, 63, 208);
+    pub const VIOLET_SOFT: Color32 = Color32::from_rgb(200, 180, 236);
     /// Outline width.
     pub const LINE: f32 = 1.5;
 }
@@ -308,6 +309,8 @@ fn draw(
             header(ui, setter, params, shared, load, st);
             ui.add_space(6.0);
             waveform(ui, setter, params, shared, st);
+            ui.add_space(6.0);
+            sample_b(ui, setter, params, shared, load);
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 let spread = |ui: &mut egui::Ui| {
@@ -380,10 +383,10 @@ fn header(
                 .min_size(Vec2::new(0.0, 26.0)),
         );
         if load_button.clicked() {
-            open_dialog(ui.ctx());
+            open_dialog(ui.ctx(), false);
         }
-        if let Some(path) = PICKED.lock().unwrap().take() {
-            load(Task::LoadFile(path));
+        if let Some((path, for_b)) = PICKED.lock().unwrap().take() {
+            load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) });
         }
         if loading {
             ui.spinner();
@@ -531,7 +534,7 @@ fn waveform(
     shared: &Shared,
     st: &mut EditorState,
 ) {
-    let size = Vec2::new(ui.available_width(), 214.0);
+    let size = Vec2::new(ui.available_width(), 178.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, WELL);
@@ -1065,6 +1068,100 @@ fn unison(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
         ui.add_space(8.0);
         mini(ui, setter, &params.width, "WIDTH", VIOLET);
     });
+}
+
+/// Sample B and the Morph controls, under the waveform (pv-synth#25).
+fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared, load: &dyn Fn(Task)) {
+    let loading = shared.loading.load(Ordering::Acquire);
+    let frame = egui::Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(LINE, EDGE))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(10, 4));
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new("B").size(13.0).strong().color(VIOLET));
+            let info = shared.info_b.lock().unwrap();
+            let has_b = !info.overview.is_empty();
+            // B's waveform, with where it's read (it follows A's playhead by relative position).
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(300.0, 22.0), Sense::hover());
+            let painter = ui.painter_at(rect);
+            if has_b {
+                let n = info.overview.len() as f32;
+                let mid = rect.center().y;
+                let half = rect.height() * 0.48;
+                let playhead = shared.playhead.load(Ordering::Relaxed);
+                for (i, &(mn, mx)) in info.overview.iter().enumerate() {
+                    let pos = (i as f32 + 0.5) / n;
+                    let x = rect.left() + rect.width() * pos;
+                    let color = if pos <= playhead { VIOLET } else { VIOLET_SOFT };
+                    painter.line_segment(
+                        [Pos2::new(x, mid - mx.clamp(-1.0, 1.0) * half), Pos2::new(x, mid - mn.clamp(-1.0, 1.0) * half + 0.6)],
+                        Stroke::new(1.0, color),
+                    );
+                }
+            } else {
+                painter.text(
+                    rect.left_center(),
+                    Align2::LEFT_CENTER,
+                    "Morph: drop a second sample here",
+                    FontId::proportional(11.5),
+                    FAINT,
+                );
+            }
+            let status = info.status.clone();
+            let error = info.error;
+            drop(info);
+            if !status.is_empty() {
+                let name = status.split(" — ").next().unwrap_or(&status).to_string();
+                ui.add(
+                    egui::Label::new(RichText::new(name).size(11.0).color(if error { WARM } else { DIM }))
+                        .truncate(),
+                )
+                .on_hover_text(status);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                mini(ui, setter, &params.velocity_morph, "VEL", VIOLET);
+                let colour = params.morph_mode.value() == crate::MorphMode::Colour;
+                ui.scope(|ui| {
+                    ui.spacing_mut().button_padding.x = 7.0;
+                    let picked = ui.horizontal(|ui| segmented(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }, true));
+                    picked.response.on_hover_text_at_pointer(
+                        "Blend: both samples' partials, under formants that glide\nColour: A's partials, coloured by B's formants",
+                    );
+                    if let Some(i) = picked.inner {
+                        set(setter, &params.morph_mode, if i == 0 { crate::MorphMode::Colour } else { crate::MorphMode::Blend });
+                    }
+                });
+                mini(ui, setter, &params.morph, "MORPH", VIOLET);
+                ui.add_space(6.0);
+                if shared.has_sample_b() {
+                    let clear = egui::Button::new(RichText::new("Remove").size(11.0).color(TEXT))
+                        .fill(PANEL)
+                        .stroke(Stroke::new(LINE, EDGE))
+                        .corner_radius(CornerRadius::same(3));
+                    if ui.add_enabled(!loading, clear).on_hover_text_at_pointer("Take sample B away").clicked() {
+                        load(Task::ClearB);
+                    }
+                }
+                let button = egui::Button::new(RichText::new("Load B…").size(11.0).color(TEXT))
+                    .fill(PANEL)
+                    .stroke(Stroke::new(LINE, EDGE))
+                    .corner_radius(CornerRadius::same(3));
+                if ui.add_enabled(!loading, button).clicked() {
+                    open_dialog(ui.ctx(), true);
+                }
+            });
+        });
+    });
+    let rect = shown.response.rect;
+    ui.ctx().data_mut(|d| d.insert_temp(b_strip_id(), rect));
+    if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) && over_b_strip(ui.ctx()) {
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, VIOLET), StrokeKind::Outside);
+    }
 }
 
 fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
@@ -1675,9 +1772,10 @@ fn browser_contents(
 /// which is still in its frame. That re-entry aborted Live (same crash as datamos#2).
 static DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The file chosen in the dialog, picked up by the next frame.
-static PICKED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+/// The second field says it's for sample B.
+static PICKED: std::sync::Mutex<Option<(std::path::PathBuf, bool)>> = std::sync::Mutex::new(None);
 
-fn open_dialog(ctx: &egui::Context) {
+fn open_dialog(ctx: &egui::Context, for_b: bool) {
     use std::sync::atomic::Ordering::SeqCst;
     if DIALOG_OPEN.swap(true, SeqCst) {
         return;
@@ -1688,7 +1786,7 @@ fn open_dialog(ctx: &egui::Context) {
             .add_filter("Audio", &AUDIO_EXTENSIONS)
             .pick_file();
         if let Some(path) = path {
-            *PICKED.lock().unwrap() = Some(path);
+            *PICKED.lock().unwrap() = Some((path, for_b));
             ctx.request_repaint();
         }
         DIALOG_OPEN.store(false, SeqCst);
@@ -1703,11 +1801,23 @@ fn open_dialog(ctx: &egui::Context) {
 // Drag-and-drop
 // ---------------------------------------------------------------------------------------------
 
+/// Where the B strip was last drawn, to drop files on.
+fn b_strip_id() -> egui::Id {
+    egui::Id::new("sample-b-strip")
+}
+
+/// The pointer is over the B strip.
+fn over_b_strip(ctx: &egui::Context) -> bool {
+    let strip: Option<Rect> = ctx.data(|d| d.get_temp(b_strip_id()));
+    let at = ctx.input(|i| i.pointer.latest_pos());
+    matches!((strip, at), (Some(r), Some(p)) if r.contains(p))
+}
+
 fn handle_file_drop(ctx: &egui::Context, shared: &Shared, load: &dyn Fn(Task)) {
     let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
     let Some(path) = dropped else { return };
     if is_audio_file(&path) {
-        load(Task::LoadFile(path));
+        load(if over_b_strip(ctx) { Task::LoadFileB(path) } else { Task::LoadFile(path) });
     } else {
         let mut info = shared.info.lock().unwrap();
         info.status = format!(
@@ -1738,7 +1848,11 @@ fn drop_overlay(ctx: &egui::Context) {
     painter.text(
         screen.center() - Vec2::new(0.0, 12.0),
         Align2::CENTER_CENTER,
-        if ok { "Drop to load" } else { "Not a supported audio file" },
+        match (ok, over_b_strip(ctx)) {
+            (false, _) => "Not a supported audio file",
+            (true, true) => "Drop to load as sample B (Morph)",
+            (true, false) => "Drop to load  ·  over the B strip: as sample B",
+        },
         FontId::proportional(22.0),
         color,
     );

@@ -6,7 +6,7 @@
 //! it was made from.
 
 use crate::embed::EmbeddedAudio;
-use crate::{gesture, PvParams, Shared, Task};
+use crate::{gesture, PvParams, SampleSettings, Shared, Task};
 use nih_plug::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,6 +31,13 @@ pub struct Sound {
     /// The name of the file a user sound's sample came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_name: Option<String>,
+    /// Sample B for Morph, the same three ways (pv-synth#25). None of them: no B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_b: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_b: Option<EmbeddedAudio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_b_name: Option<String>,
     #[serde(default = "default_fft")]
     pub fft_size: usize,
     /// Plain parameter values by parameter ID. Parameters left out take their defaults.
@@ -176,6 +183,12 @@ pub fn apply(
     if factory_file.is_none() && sound.audio.is_none() {
         return Err(format!("{} has no sample", sound.name));
     }
+    let factory_b = match &sound.sample_b {
+        Some(name) => Some(find_factory_sample(name).ok_or_else(|| {
+            format!("{}: its sample {name} isn't installed. Reinstall PV Synth to get it back.", sound.name)
+        })?),
+        None => None,
+    };
 
     let ctx = setter.raw_context;
     for (id, ptr, _) in params.param_map() {
@@ -197,6 +210,16 @@ pub fn apply(
     shared.publish_path(&sound.gesture);
     *params.sound_name.write().unwrap() = sound.name.clone();
 
+    // B loads after A (whichever way A loads), from what's set here.
+    *params.sample_b.write().unwrap() = match (&factory_b, &sound.audio_b) {
+        (Some(file), _) => SampleSettings { path: Some(file.to_string_lossy().into()), audio: None, ..Default::default() },
+        (None, Some(audio)) => SampleSettings {
+            path: sound.sample_b_name.clone(),
+            audio: Some(audio.clone()),
+            ..Default::default()
+        },
+        (None, None) => SampleSettings::default(),
+    };
     {
         let mut sample = params.sample.write().unwrap();
         sample.fft_size = sound.fft_size;
@@ -221,6 +244,12 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
         .as_deref()
         .and_then(|p| Path::new(p).file_name())
         .map(|n| n.to_string_lossy().into_owned());
+    let b = params.sample_b.read().unwrap().clone();
+    let sample_b_name = b
+        .path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned());
     let values = params
         .param_map()
         .into_iter()
@@ -233,6 +262,9 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
         sample: None,
         audio: Some(audio),
         sample_name,
+        sample_b: None,
+        sample_b_name: b.audio.as_ref().and(sample_b_name),
+        audio_b: b.audio,
         fft_size: sample.fft_size,
         params: values,
         gesture: params.gesture_path.read().unwrap().clone(),
@@ -286,8 +318,9 @@ mod tests {
     fn every_factory_sample_is_in_the_repo() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds");
         for s in factory() {
-            let name = s.sample.unwrap();
-            assert!(dir.join(&name).is_file(), "{}: Sounds/{name} is missing", s.name);
+            for name in s.sample.iter().chain(&s.sample_b) {
+                assert!(dir.join(name).is_file(), "{}: Sounds/{name} is missing", s.name);
+            }
         }
     }
 }
@@ -311,6 +344,10 @@ mod factory_tools {
         }
         let (_, ptr, _) = params.param_map().into_iter().find(|(i, _, _)| i == id).unwrap();
         unsafe { ptr.default_plain_value() }
+    }
+
+    fn p_root(sound: &Sound, params: &PvParams) -> f32 {
+        plain(sound, params, "root")
     }
 
     fn load(file: &Path, fft: usize) -> (Vec<Vec<f32>>, Analysis) {
@@ -346,9 +383,18 @@ mod factory_tools {
         let params = PvParams::default();
         for sound in factory() {
             let file = dir.join(sound.sample.as_ref().unwrap());
-            let (_, analysis) = load(&file, sound.fft_size);
+            let (channels, analysis) = load(&file, sound.fft_size);
+            let pitch_a = pitch::detect(&channels, &analysis);
             let mut engine = Engine::new();
             engine.set_analysis(Box::new(analysis));
+            let mut shift = 0.0;
+            if let Some(b) = &sound.sample_b {
+                let (channels_b, analysis_b) = load(&dir.join(b), sound.fft_size);
+                if let Some(pb) = pitch::detect(&channels_b, &analysis_b) {
+                    shift = pitch_a.unwrap_or(p_root(&sound, &params)) - pb;
+                }
+                engine.set_analysis_b(Some(Box::new(analysis_b)));
+            }
             let p = |id: &str| plain(&sound, &params, id);
             let loop_mode = [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot][p("loop_mode") as usize];
             let hop = HopParams {
@@ -366,6 +412,10 @@ mod factory_tools {
                 unison: p("unison") as usize,
                 detune: p("detune"),
                 width: p("width"),
+                morph: p("morph"),
+                morph_colour: p("morph_mode") > 0.5,
+                velocity_morph: p("vel_morph"),
+                morph_shift: 0.0,
                 loop_start: p("loop_start"),
                 loop_end: p("loop_end"),
                 loop_mode,
@@ -373,6 +423,7 @@ mod factory_tools {
                 velocity_smear: p("vel_smear"),
                 velocity_bright: p("vel_bright"),
             };
+            let hop = HopParams { morph_shift: shift, ..hop };
             let env = EnvParams::from_ms(p("attack"), p("release"), RATE);
             let gain = p("gain"); // a linear gain
             let root = p("root");

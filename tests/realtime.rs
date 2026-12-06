@@ -63,6 +63,9 @@ fn playing_never_allocates() {
 
     for n in [2048, 4096] {
         let analysis = Box::new(Analysis::compute(&[signal.clone(), signal.clone()], n, sr));
+        // A shorter mono B to morph into.
+        let b = Box::new(Analysis::compute(&[signal[..signal.len() / 3].to_vec()], n, sr));
+        let old_b = engine.set_analysis_b(Some(b));
         let before = CALLS.get();
         let old = engine.set_analysis(analysis);
         engine.set_path(&path);
@@ -87,6 +90,10 @@ fn playing_never_allocates() {
                     unison: [1, 4, 3][round],
                     detune: 20.0,
                     width: 0.8,
+                    morph: [0.0, 0.5, 1.0][round],
+                    morph_colour: gesture,
+                    velocity_morph: 0.3,
+                    morph_shift: 5.0,
                     ..Default::default()
                 };
                 engine.set_drone(round == 1, &p);
@@ -111,5 +118,6 @@ fn playing_never_allocates() {
         engine.reset();
         assert_eq!(CALLS.get(), before, "FFT {n}");
         drop(old);
+        drop(old_b);
     }
 }
