@@ -26,6 +26,11 @@ const TILT_PIVOT_HZ: f32 = 1_000.0;
 const TILT_MAX_DB: f32 = 24.0;
 /// Most the formant correction raises a bin, in dB, so a sample's noise floor stays down.
 const FORMANT_MAX_BOOST_DB: f32 = 30.0;
+/// Most copies a note plays with Unison (pv-synth#26).
+pub const MAX_UNISON: usize = 4;
+/// How far each further unison copy reads behind the one before it, in analysis frames (about
+/// 3 ms at the default size), so the copies don't start in step.
+const UNISON_OFFSET_FRAMES: f64 = 0.3;
 
 /// Per-hop control values (read from plugin parameters once per block).
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +65,12 @@ pub struct HopParams {
     pub gesture_rate: f64,
     /// How far notes stray from the path, 0..1.
     pub spread: f32,
+    /// Copies each new note plays with, 1..=MAX_UNISON (taken when the note starts).
+    pub unison: usize,
+    /// Cents between the outermost copies and the note, 0..50.
+    pub detune: f32,
+    /// How far apart the copies are panned, 0..1 (equal power).
+    pub width: f32,
 }
 
 /// The share of an effect a note gets: for a positive amount harder notes get more of it, for a
@@ -89,6 +100,9 @@ impl Default for HopParams {
             gesture: false,
             gesture_rate: 0.0,
             spread: 0.0,
+            unison: 1,
+            detune: 0.0,
+            width: 0.0,
         }
     }
 }
@@ -331,8 +345,11 @@ struct Voice {
     last_frame: usize,
     pending_vertical_reset: bool,
 
-    running_phase: [Vec<f32>; OUT_CHANNELS],
-    accum: [Vec<f32>; OUT_CHANNELS],
+    /// Unison copies this note plays with (1 = just the note).
+    copies: usize,
+    /// Per unison copy, per channel.
+    running_phase: [[Vec<f32>; OUT_CHANNELS]; MAX_UNISON],
+    accum: [[Vec<f32>; OUT_CHANNELS]; MAX_UNISON],
     out: [Vec<f32>; OUT_CHANNELS],
     out_pos: usize,
 }
@@ -359,8 +376,9 @@ impl Voice {
             ending: None,
             last_frame: 0,
             pending_vertical_reset: true,
-            running_phase: std::array::from_fn(|_| vec![0.0; bins]),
-            accum: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
+            copies: 1,
+            running_phase: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; bins])),
+            accum: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE])),
             out: std::array::from_fn(|_| vec![0.0; stft::hop_size(MAX_FFT_SIZE)]),
             out_pos: usize::MAX,
         }
@@ -368,12 +386,29 @@ impl Voice {
 
     fn clear_dsp(&mut self) {
         for c in 0..OUT_CHANNELS {
-            self.running_phase[c].fill(0.0);
-            self.accum[c].fill(0.0);
+            for u in 0..MAX_UNISON {
+                self.running_phase[u][c].fill(0.0);
+                self.accum[u][c].fill(0.0);
+            }
             self.out[c].fill(0.0);
         }
         self.out_pos = usize::MAX;
         self.pending_vertical_reset = true;
+    }
+}
+
+impl Voice {
+    /// Where copy `u` sits in the unison spread, -1..1 (0 for a single copy).
+    fn spot(&self, u: usize) -> f32 {
+        if self.copies <= 1 { 0.0 } else { 2.0 * u as f32 / (self.copies - 1) as f32 - 1.0 }
+    }
+
+    /// Copy `u`'s gain into output channel `c`: equal-power pan by `width`, times the level
+    /// that keeps the copies' sum as loud as one note.
+    fn copy_gain(&self, u: usize, c: usize, width: f32) -> f32 {
+        let angle = std::f32::consts::FRAC_PI_4 * (1.0 + width.clamp(0.0, 1.0) * self.spot(u));
+        let pan = std::f32::consts::SQRT_2 * if c == 0 { angle.cos() } else { angle.sin() };
+        pan / (self.copies as f32).sqrt()
     }
 }
 
@@ -433,6 +468,8 @@ pub struct Engine {
     tail_pos: usize,
     /// Samples left until `tails` is silent.
     tail_left: usize,
+    /// The last Width, for fading out a cut voice's copies.
+    width: f32,
 }
 
 impl Default for Engine {
@@ -490,6 +527,7 @@ impl Engine {
             tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
             tail_pos: 0,
             tail_left: 0,
+            width: 0.0,
         }
     }
 
@@ -692,8 +730,19 @@ impl Engine {
             let gain = v.env * v.velocity;
             for (c, tail) in self.tails.iter_mut().enumerate() {
                 let src = c.min(a.num_channels - 1);
-                let rest = v.out[src][v.out_pos..hop].iter().chain(&v.accum[src]);
-                for (j, &x) in rest.take(fade).enumerate() {
+                if v.copies == 1 {
+                    let rest = v.out[src][v.out_pos..hop].iter().chain(&v.accum[0][src]);
+                    for (j, &x) in rest.take(fade).enumerate() {
+                        tail[(self.tail_pos + j) % len] += x * gain * (1.0 - j as f32 / fade as f32);
+                    }
+                    continue;
+                }
+                // Copies are mixed into `out`, not yet in their overlap-adds.
+                let mixed = (0..MAX_FFT_SIZE).map(|j| {
+                    (0..v.copies).map(|u| v.accum[u][src][j] * v.copy_gain(u, c, self.width)).sum::<f32>()
+                });
+                let rest = v.out[c][v.out_pos..hop].iter().copied().chain(mixed);
+                for (j, x) in rest.take(fade).enumerate() {
                     tail[(self.tail_pos + j) % len] += x * gain * (1.0 - j as f32 / fade as f32);
                 }
             }
@@ -830,6 +879,16 @@ impl Engine {
         };
         v.ending = None;
         v.last_frame = v.head.pos as usize;
+        v.copies = p.unison.clamp(1, MAX_UNISON);
+        // Each further copy starts from its own random phases.
+        for u in 1..v.copies {
+            for k in 0..bins {
+                let phase = self.scratch.rand_bipolar() * PI;
+                for c in 0..OUT_CHANNELS {
+                    v.running_phase[u][c][k] = phase;
+                }
+            }
+        }
 
         // Prime the overlap-add so the note speaks at full level right away instead of after a
         // whole window: synthesise OVERLAP-1 hops in place and throw their output away.
@@ -850,6 +909,7 @@ impl Engine {
             return out;
         };
         let hop = self.hop();
+        self.width = p.width;
 
         // Master transport.
         self.master_counter += 1;
@@ -936,8 +996,19 @@ impl Engine {
         if let Some(left) = &mut v.ending {
             // Nothing new: play out the frames that still overlap.
             *left = left.saturating_sub(1);
+            if v.copies > 1 {
+                for out in &mut v.out {
+                    out[..hop].fill(0.0);
+                }
+                for u in 0..v.copies {
+                    for c in 0..a.num_channels.min(OUT_CHANNELS) {
+                        mix_copy(v, u, c, a.num_channels, p.width, hop, n);
+                    }
+                }
+                return;
+            }
             for c in 0..OUT_CHANNELS {
-                let acc = &mut v.accum[c.min(a.num_channels - 1)][..n];
+                let acc = &mut v.accum[0][c.min(a.num_channels - 1)][..n];
                 v.out[c][..hop].copy_from_slice(&acc[..hop]);
                 if c + 1 >= a.num_channels.min(OUT_CHANNELS) && c + 1 < OUT_CHANNELS {
                     continue; // Mono: the next channel reads the same buffer.
@@ -954,8 +1025,6 @@ impl Engine {
             v.head.advance(p, &track);
         }
         let i0 = (v.head.pos.floor() as usize).min(a.num_frames - 1);
-        let i1 = (i0 + 1).min(a.num_frames - 1);
-        let frac = (v.head.pos - i0 as f64) as f32;
 
         // --- 2. Did we cross an onset? -------------------------------------------------
         let mut reset_frame = v.pending_vertical_reset.then_some(i0);
@@ -1008,153 +1077,188 @@ impl Engine {
             s.rand_incoh[k] = if need_incoh { s.rand_bipolar() } else { 0.0 };
         }
 
-        let identity = (ratio - 1.0).abs() < 1e-5;
-        let formant_ratio = 2f32.powf(p.formant / 12.0);
-        let shape = !identity || p.formant != 0.0;
-        let max_boost = FORMANT_MAX_BOOST_DB * std::f32::consts::LN_10 / 20.0;
+        let copies = v.copies;
+        if copies > 1 {
+            for out in &mut v.out {
+                out[..hop].fill(0.0);
+            }
+        }
         let channels_to_render = a.num_channels.min(OUT_CHANNELS);
-        for c in 0..channels_to_render {
-            // --- 3. Interpolated magnitude and phase advance at the fractional playhead ---
-            let (m0, m1) = (a.mag(c, i0), a.mag(c, i1));
-            let (d0, d1) = (a.dphi_t(c, i0), a.dphi_t(c, i1));
-            for k in 0..bins {
-                s.mag[k] = m0[k] + (m1[k] - m0[k]) * frac;
-                s.adv[k] = d0[k] + (d1[k] - d0[k]) * frac;
-            }
-            let peak = a.frame_peak(c, i0) + (a.frame_peak(c, i1) - a.frame_peak(c, i0)) * frac;
-            let noise_floor = p.noise_threshold * peak;
-            let phase = &mut v.running_phase[c];
-
-            // Vertical coherence: rebuild source-domain phases bin-to-bin from the onset frame,
-            // anchored to this voice's current bin-0 phase.
-            if let Some(m) = reset_frame {
-                let df = a.dphi_f(c, m);
-                s.src_phase[0] = stft::princarg(phase[0] + s.adv[0]);
-                for k in 1..bins {
-                    s.src_phase[k] = stft::princarg(s.src_phase[k - 1] + df[k]);
-                }
-            }
-
-            // Envelope to take off each source bin and to put on each target bin.
-            if shape {
-                let (e0, e1) = (a.envelope(c, i0), a.envelope(c, i1));
-                let at = |bin: f32| -> f32 {
-                    let x = (bin * (ENV_POINTS - 1) as f32 / (bins - 1) as f32).min((ENV_POINTS - 1) as f32);
-                    let g = (x as usize).min(ENV_POINTS - 2);
-                    let f = x - g as f32;
-                    let lo = e0[g] + (e1[g] - e0[g]) * frac;
-                    let hi = e0[g + 1] + (e1[g + 1] - e0[g + 1]) * frac;
-                    lo + (hi - lo) * f
-                };
+        for u in 0..copies {
+            let spot = v.spot(u);
+            let ratio = if copies == 1 { ratio } else { ratio * 2f32.powf(p.detune * spot / 1200.0) };
+            let pos = (v.head.pos - u as f64 * UNISON_OFFSET_FRAMES).max(0.0);
+            let i0 = (pos.floor() as usize).min(a.num_frames - 1);
+            let i1 = (i0 + 1).min(a.num_frames - 1);
+            let frac = (pos - i0 as f64) as f32;
+            let identity = (ratio - 1.0).abs() < 1e-5;
+            let formant_ratio = 2f32.powf(p.formant / 12.0);
+            let shape = !identity || p.formant != 0.0;
+            let max_boost = FORMANT_MAX_BOOST_DB * std::f32::consts::LN_10 / 20.0;
+            for c in 0..channels_to_render {
+                // --- 3. Interpolated magnitude and phase advance at the fractional playhead ---
+                let (m0, m1) = (a.mag(c, i0), a.mag(c, i1));
+                let (d0, d1) = (a.dphi_t(c, i0), a.dphi_t(c, i1));
                 for k in 0..bins {
-                    s.env_src[k] = at(k as f32);
-                    s.env_dst[k] = at(k as f32 / formant_ratio);
+                    s.mag[k] = m0[k] + (m1[k] - m0[k]) * frac;
+                    s.adv[k] = d0[k] + (d1[k] - d0[k]) * frac;
                 }
-            }
-            // Power before and after, to keep the level.
-            let (mut power_in, mut power_out) = (0.0f32, 0.0f32);
+                let peak = a.frame_peak(c, i0) + (a.frame_peak(c, i1) - a.frame_peak(c, i0)) * frac;
+                let noise_floor = p.noise_threshold * peak;
+                let phase = &mut v.running_phase[u][c];
 
-            // --- 4. Pitch: move bin k to bin round(k·r), scaling its phase advance by r ---
-            if identity {
-                s.map_mag[..bins].copy_from_slice(&s.mag[..bins]);
-                s.map_adv[..bins].copy_from_slice(&s.adv[..bins]);
-                for (k, src) in s.map_src[..bins].iter_mut().enumerate() {
-                    *src = k as u32;
+                // Vertical coherence: rebuild source-domain phases bin-to-bin from the onset frame,
+                // anchored to this voice's current bin-0 phase.
+                if let Some(m) = reset_frame {
+                    let df = a.dphi_f(c, m);
+                    s.src_phase[0] = stft::princarg(phase[0] + s.adv[0]);
+                    for k in 1..bins {
+                        s.src_phase[k] = stft::princarg(s.src_phase[k - 1] + df[k]);
+                    }
                 }
+
+                // Envelope to take off each source bin and to put on each target bin.
                 if shape {
+                    let (e0, e1) = (a.envelope(c, i0), a.envelope(c, i1));
+                    let at = |bin: f32| -> f32 {
+                        let x = (bin * (ENV_POINTS - 1) as f32 / (bins - 1) as f32).min((ENV_POINTS - 1) as f32);
+                        let g = (x as usize).min(ENV_POINTS - 2);
+                        let f = x - g as f32;
+                        let lo = e0[g] + (e1[g] - e0[g]) * frac;
+                        let hi = e0[g + 1] + (e1[g + 1] - e0[g + 1]) * frac;
+                        lo + (hi - lo) * f
+                    };
                     for k in 0..bins {
-                        power_in += s.mag[k] * s.mag[k];
-                        s.map_mag[k] *= (s.env_dst[k] - s.env_src[k]).min(max_boost).exp();
-                        power_out += s.map_mag[k] * s.map_mag[k];
+                        s.env_src[k] = at(k as f32);
+                        s.env_dst[k] = at(k as f32 / formant_ratio);
                     }
                 }
-            } else {
-                // Peak-locked shifting (Laroche & Dolson): every bin in a peak's region of
-                // influence moves by the *same integer* offset, so the window's main-lobe shape
-                // and the bins' relative phases survive; their advance is raised to the peak's
-                // new frequency.
-                s.map_mag[..bins].fill(0.0);
-                s.map_best[..bins].fill(-1.0);
-                for t in 0..bins {
-                    // Empty bins still rotate at their centre frequency.
-                    s.map_adv[t] = TAU * t as f32 * hop as f32 / n as f32;
-                    s.map_src[t] = u32::MAX;
-                }
-                let mut k = 0;
-                while k < bins {
-                    // Next peak at or after k, and the boundary halfway to the one after it.
-                    let peak = (k..bins)
-                        .find(|&j| is_peak(&s.mag[..bins], j))
-                        .unwrap_or(bins - 1);
-                    let next = (peak + 1..bins)
-                        .find(|&j| is_peak(&s.mag[..bins], j))
-                        .unwrap_or(bins);
-                    let end = if next == bins { bins } else { (peak + next).div_ceil(2) };
-                    let shift = (peak as f32 * ratio).round() as isize - peak as isize;
-                    let extra = (ratio - 1.0) * s.adv[peak];
-                    for j in k..end {
-                        let t = j as isize + shift;
-                        if t < 0 || t >= bins as isize {
-                            continue;
-                        }
-                        let t = t as usize;
-                        let mag = s.mag[j] * (s.env_dst[t] - s.env_src[j]).min(max_boost).exp();
-                        power_in += s.mag[j] * s.mag[j];
-                        power_out += mag * mag;
-                        s.map_mag[t] += mag;
-                        if mag > s.map_best[t] {
-                            s.map_best[t] = mag;
-                            s.map_adv[t] = s.adv[j] + extra;
-                            s.map_src[t] = j as u32;
+                // Power before and after, to keep the level.
+                let (mut power_in, mut power_out) = (0.0f32, 0.0f32);
+
+                // --- 4. Pitch: move bin k to bin round(k·r), scaling its phase advance by r ---
+                if identity {
+                    s.map_mag[..bins].copy_from_slice(&s.mag[..bins]);
+                    s.map_adv[..bins].copy_from_slice(&s.adv[..bins]);
+                    for (k, src) in s.map_src[..bins].iter_mut().enumerate() {
+                        *src = k as u32;
+                    }
+                    if shape {
+                        for k in 0..bins {
+                            power_in += s.mag[k] * s.mag[k];
+                            s.map_mag[k] *= (s.env_dst[k] - s.env_src[k]).min(max_boost).exp();
+                            power_out += s.map_mag[k] * s.map_mag[k];
                         }
                     }
-                    k = end;
-                }
-            }
-
-            if shape && power_out > 0.0 {
-                let level = (power_in / power_out).sqrt();
-                for mag in &mut s.map_mag[..bins] {
-                    *mag *= level;
-                }
-            }
-
-            // --- 5. Phase: vertical reset or horizontal integration (spins even when frozen) ---
-            for t in 0..bins {
-                let src = s.map_src[t];
-                phase[t] = if reset_frame.is_some() && src != u32::MAX {
-                    s.src_phase[src as usize]
                 } else {
-                    stft::princarg(phase[t] + s.map_adv[t])
-                };
-                // --- 6. Noise bins and global incoherence ---
-                if s.map_mag[t] < noise_floor {
-                    phase[t] = s.rand_noise[t] * PI;
+                    // Peak-locked shifting (Laroche & Dolson): every bin in a peak's region of
+                    // influence moves by the *same integer* offset, so the window's main-lobe shape
+                    // and the bins' relative phases survive; their advance is raised to the peak's
+                    // new frequency.
+                    s.map_mag[..bins].fill(0.0);
+                    s.map_best[..bins].fill(-1.0);
+                    for t in 0..bins {
+                        // Empty bins still rotate at their centre frequency.
+                        s.map_adv[t] = TAU * t as f32 * hop as f32 / n as f32;
+                        s.map_src[t] = u32::MAX;
+                    }
+                    let mut k = 0;
+                    while k < bins {
+                        // Next peak at or after k, and the boundary halfway to the one after it.
+                        let peak = (k..bins)
+                            .find(|&j| is_peak(&s.mag[..bins], j))
+                            .unwrap_or(bins - 1);
+                        let next = (peak + 1..bins)
+                            .find(|&j| is_peak(&s.mag[..bins], j))
+                            .unwrap_or(bins);
+                        let end = if next == bins { bins } else { (peak + next).div_ceil(2) };
+                        let shift = (peak as f32 * ratio).round() as isize - peak as isize;
+                        let extra = (ratio - 1.0) * s.adv[peak];
+                        for j in k..end {
+                            let t = j as isize + shift;
+                            if t < 0 || t >= bins as isize {
+                                continue;
+                            }
+                            let t = t as usize;
+                            let mag = s.mag[j] * (s.env_dst[t] - s.env_src[j]).min(max_boost).exp();
+                            power_in += s.mag[j] * s.mag[j];
+                            power_out += mag * mag;
+                            s.map_mag[t] += mag;
+                            if mag > s.map_best[t] {
+                                s.map_best[t] = mag;
+                                s.map_adv[t] = s.adv[j] + extra;
+                                s.map_src[t] = j as u32;
+                            }
+                        }
+                        k = end;
+                    }
                 }
-                if need_incoh {
-                    phase[t] = stft::princarg(phase[t] + incoherence * s.rand_incoh[t] * PI);
-                }
-                let gain = if v.tilted { v.tilt[t] } else { 1.0 };
-                s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
-            }
 
-            // --- 7. IFFT, synthesis window, overlap-add ---
-            let frame = &mut s.frame[..n];
-            tables.fft.inverse(&mut s.spectrum[..bins], frame);
-            let acc = &mut v.accum[c][..n];
-            for ((acc, &x), &w) in acc.iter_mut().zip(frame.iter()).zip(&tables.window) {
-                *acc += x * w * tables.out_gain;
+                if shape && power_out > 0.0 {
+                    let level = (power_in / power_out).sqrt();
+                    for mag in &mut s.map_mag[..bins] {
+                        *mag *= level;
+                    }
+                }
+
+                // --- 5. Phase: vertical reset or horizontal integration (spins even when frozen) ---
+                for t in 0..bins {
+                    let src = s.map_src[t];
+                    phase[t] = if reset_frame.is_some() && src != u32::MAX {
+                        s.src_phase[src as usize]
+                    } else {
+                        stft::princarg(phase[t] + s.map_adv[t])
+                    };
+                    // --- 6. Noise bins and global incoherence ---
+                    if s.map_mag[t] < noise_floor {
+                        phase[t] = s.rand_noise[t] * PI;
+                    }
+                    if need_incoh {
+                        phase[t] = stft::princarg(phase[t] + incoherence * s.rand_incoh[t] * PI);
+                    }
+                    let gain = if v.tilted { v.tilt[t] } else { 1.0 };
+                    s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
+                }
+
+                // --- 7. IFFT, synthesis window, overlap-add ---
+                let frame = &mut s.frame[..n];
+                tables.fft.inverse(&mut s.spectrum[..bins], frame);
+                let acc = &mut v.accum[u][c][..n];
+                for ((acc, &x), &w) in acc.iter_mut().zip(frame.iter()).zip(&tables.window) {
+                    *acc += x * w * tables.out_gain;
+                }
+                if copies > 1 {
+                    mix_copy(v, u, c, a.num_channels, p.width, hop, n);
+                    continue;
+                }
+                v.out[c][..hop].copy_from_slice(&acc[..hop]);
+                acc.copy_within(hop.., 0);
+                acc[n - hop..].fill(0.0);
             }
-            v.out[c][..hop].copy_from_slice(&acc[..hop]);
-            acc.copy_within(hop.., 0);
-            acc[n - hop..].fill(0.0);
         }
         // Mono source: duplicate rather than render twice.
-        for c in channels_to_render..OUT_CHANNELS {
-            let (src, dst) = v.out.split_at_mut(c);
-            dst[0][..hop].copy_from_slice(&src[0][..hop]);
+        if copies == 1 {
+            for c in channels_to_render..OUT_CHANNELS {
+                let (src, dst) = v.out.split_at_mut(c);
+                dst[0][..hop].copy_from_slice(&src[0][..hop]);
+            }
         }
     }
+}
+
+/// Add a hop of unison copy `u`'s channel `c` to the voice's output, panned, and move its
+/// overlap-add on. A mono source's one channel goes to both sides.
+fn mix_copy(v: &mut Voice, u: usize, c: usize, source_channels: usize, width: f32, hop: usize, n: usize) {
+    let targets = if source_channels == 1 { 0..OUT_CHANNELS } else { c..c + 1 };
+    for t in targets {
+        let g = v.copy_gain(u, t, width);
+        for (out, &x) in v.out[t][..hop].iter_mut().zip(&v.accum[u][c][..hop]) {
+            *out += x * g;
+        }
+    }
+    let acc = &mut v.accum[u][c][..n];
+    acc.copy_within(hop.., 0);
+    acc[n - hop..].fill(0.0);
 }
 
 #[inline]
@@ -1961,9 +2065,14 @@ mod tests {
     #[test]
     fn choke_does_not_click() {
         let sr = 48_000.0;
-        let p = params(1.0, false);
         let env = EnvParams::from_ms(10.0, 400.0, sr);
-        for sig in [vec![sine(110.0, sr, 96_000)], vec![sine(110.0, sr, 96_000); 2]] {
+        for (sig, unison) in [
+            (vec![sine(110.0, sr, 96_000)], 1),
+            (vec![sine(110.0, sr, 96_000); 2], 1),
+            (vec![sine(110.0, sr, 96_000)], 3),
+            (vec![sine(110.0, sr, 96_000); 2], 4),
+        ] {
+            let p = HopParams { unison, detune: 10.0, width: 1.0, ..params(1.0, false) };
             for at in [5_000, 5_100, 5_200, 5_631] {
                 let mut e = Engine::new();
                 e.set_analysis(Box::new(Analysis::compute(&sig, 2048, sr)));
@@ -1974,8 +2083,11 @@ mod tests {
                 out.extend((0..2_000).map(|_| e.next_frame(&p, &env)));
                 for c in 0..OUT_CHANNELS {
                     let out: Vec<f32> = out.iter().map(|f| f[c]).collect();
-                    let limit = sine_jump(110.0, sr, 1) * 1.5;
-                    assert!(max_jump(&out) < limit, "jump {} (limit {limit})", max_jump(&out));
+                    // Copies panned to one side can play louder than one note there.
+                    let playing = max_jump(&out[at - 1_000..at]);
+                    let limit = sine_jump(110.0, sr, 1).max(playing) * 1.5;
+                    let cut = max_jump(&out[at - 1..]);
+                    assert!(cut < limit, "{unison} copies: jump {cut} (limit {limit})");
                     // Choke is still quick.
                     assert_eq!(rms(&out[at + 480..]), 0.0);
                 }
@@ -1995,6 +2107,53 @@ mod tests {
             out.extend((0..4_000).map(|_| e.next_frame(&p, &EnvParams::from_ms(1.0, 400.0, sr))[0]));
             let limit = sine_jump(110.0, sr, 1) * 1.5;
             assert!(max_jump(&out) < limit, "jump {} at {pos} (limit {limit})", max_jump(&out));
+        }
+    }
+
+    /// Correlation of two signals, -1..1.
+    fn correlation(a: &[f32], b: &[f32]) -> f32 {
+        let ab: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        ab / (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|x| x * x).sum::<f32>()).sqrt()
+    }
+
+    /// A drone of `sig` with `unison` copies, both channels after it settles.
+    fn unison_drone(sig: &[f32], sr: f32, unison: usize, detune: f32, width: f32) -> [Vec<f32>; 2] {
+        let mut e = engine_with(sig.to_vec(), 2048, sr);
+        let p = HopParams { unison, detune, width, ..params(1.0, false) };
+        e.set_drone(true, &p);
+        let out: Vec<[f32; 2]> = (0..60_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)).collect();
+        [0, 1].map(|c| out[8_000..56_000].iter().map(|f| f[c]).collect())
+    }
+
+    #[test]
+    fn unison_copies_detune_and_pan_apart() {
+        let sr = 48_000.0;
+        // Two copies at full width: one on each side, 50 cents either way.
+        let [l, r] = unison_drone(&sine(440.0, sr, 96_000), sr, 2, 50.0, 1.0);
+        let down = 440.0 * 2f32.powf(-50.0 / 1200.0);
+        let up = 440.0 * 2f32.powf(50.0 / 1200.0);
+        assert!((zc_freq(&l, sr) - down).abs() < 3.0, "left {}", zc_freq(&l, sr));
+        assert!((zc_freq(&r, sr) - up).abs() < 3.0, "right {}", zc_freq(&r, sr));
+    }
+
+    #[test]
+    fn unison_keeps_the_level_and_width_only_widens() {
+        let sr = 48_000.0;
+        // A rich tone, so detuned copies don't simply beat.
+        let sig: Vec<f32> = (0..96_000)
+            .map(|i| (1..12).map(|h| 0.12 / h as f32 * (TAU * 110.0 * h as f32 * i as f32 / sr).sin()).sum())
+            .collect();
+        let [one, _] = unison_drone(&sig, sr, 1, 0.0, 0.0);
+        for copies in 2..=MAX_UNISON {
+            let [l, r] = unison_drone(&sig, sr, copies, 15.0, 0.0);
+            assert_eq!(l, r, "no width, no stereo");
+            let db = 20.0 * (rms(&l) / rms(&one)).log10();
+            assert!(db.abs() < 2.5, "{copies} copies: {db:+.1} dB");
+            let [l, r] = unison_drone(&sig, sr, copies, 15.0, 1.0);
+            let both = 20.0 * ((rms(&l).powi(2) + rms(&r).powi(2)) / 2.0).sqrt().log10()
+                - 20.0 * rms(&one).log10();
+            assert!(both.abs() < 2.5, "{copies} copies wide: {both:+.1} dB");
+            assert!(correlation(&l, &r) < 0.8, "{copies} copies: correlation {}", correlation(&l, &r));
         }
     }
 }

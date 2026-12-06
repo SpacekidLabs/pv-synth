@@ -131,6 +131,9 @@ fn render_readme_screenshots() {
                 gesture: true,
                 gesture_sync: true,
                 spread: 0.3,
+                unison: 3,
+                detune_cents: 14.0,
+                width: 0.7,
                 attack_ms: 40.0,
                 release_ms: 1200.0,
                 ..Default::default()
@@ -562,6 +565,9 @@ fn render_site_screenshot() {
         velocity_bright: p("vel_bright", d.velocity_bright),
         formant: p("formant", d.formant),
         spread: p("spread", d.spread),
+        unison: p("unison", d.unison as f32) as i32,
+        detune_cents: p("detune", d.detune_cents),
+        width: p("width", d.width),
         ..d
     };
     let plugin = PvSynth::default();

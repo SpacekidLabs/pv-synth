@@ -84,6 +84,9 @@ fn playing_never_allocates() {
                     gesture,
                     gesture_rate: 1.0 / 20_000.0,
                     spread: 0.5,
+                    unison: [1, 4, 3][round],
+                    detune: 20.0,
+                    width: 0.8,
                     ..Default::default()
                 };
                 engine.set_drone(round == 1, &p);

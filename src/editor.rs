@@ -340,14 +340,14 @@ fn draw(
                         knob(ui, setter, &params.root_note, "ROOT", ACCENT, false);
                     }
                     knob(ui, setter, &params.formant, "FORMANT", VIOLET, true);
-                    knob(ui, setter, &params.bend_range, "BEND", ACCENT, false);
                     knob(ui, setter, &params.gain, "GAIN", TEXT, false);
                 });
+                section(ui, "UNISON", |_| {}, |ui| unison(ui, setter, params));
             });
             ui.add_space(8.0);
             piano(ui, params, shared, st);
             ui.add_space(4.0);
-            footer(ui, params, shared, st);
+            footer(ui, setter, params, shared, st);
         });
 
     browser(ctx, setter, params, shared, load, st);
@@ -1047,6 +1047,26 @@ fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<L
     }
 }
 
+/// Copies per note (1 = off), how far they're detuned and how wide they're panned.
+fn unison(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
+    ui.vertical(|ui| {
+        ui.add_space(6.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding.x = 7.0;
+            let n = params.unison.value();
+            let picked = ui.horizontal(|ui| segmented(ui, &["1", "2", "3", "4"], (n - 1) as usize, true));
+            picked.response.on_hover_text_at_pointer("Unison\nCopies each note plays (1 = off)");
+            if let Some(i) = picked.inner {
+                set(setter, &params.unison, i as i32 + 1);
+            }
+        });
+        ui.add_space(10.0);
+        mini(ui, setter, &params.detune, "DETUNE", VIOLET);
+        ui.add_space(8.0);
+        mini(ui, setter, &params.width, "WIDTH", VIOLET);
+    });
+}
+
 fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.begin_set_parameter(param);
     setter.set_parameter(param, value);
@@ -1268,7 +1288,7 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
     }
 }
 
-fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorState) {
+fn footer(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared, st: &EditorState) {
     let focused = ui.ctx().input(|i| i.focused);
     let notes_mode = params.mode.value() == PlayMode::Notes;
     ui.horizontal(|ui| {
@@ -1307,7 +1327,9 @@ fn footer(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &EditorStat
             if shared.mts_connected.load(Ordering::Relaxed) {
                 ui.label(RichText::new("MTS-ESP").monospace().size(11.0).color(ACCENT));
             }
-            ui.add_space(10.0);
+            ui.add_space(14.0);
+            mini(ui, setter, &params.bend_range, "PITCH BEND", ACCENT);
+            ui.add_space(14.0);
             let retrig = params.retrigger.value();
             let gesture =
                 params.gesture.value() && params.gesture_path.read().unwrap().points().is_some();

@@ -155,6 +155,12 @@ pub struct PvParams {
     pub gesture_seconds: FloatParam,
     #[id = "spread"]
     pub spread: FloatParam,
+    #[id = "unison"]
+    pub unison: IntParam,
+    #[id = "detune"]
+    pub detune: FloatParam,
+    #[id = "width"]
+    pub width: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -236,6 +242,9 @@ pub(crate) struct ParamDefaults {
     pub gesture_beats: f32,
     pub gesture_seconds: f32,
     pub spread: f32,
+    pub unison: i32,
+    pub detune_cents: f32,
+    pub width: f32,
 }
 
 impl Default for ParamDefaults {
@@ -268,6 +277,9 @@ impl Default for ParamDefaults {
             gesture_beats: 4.0,
             gesture_seconds: 2.0,
             spread: 0.0,
+            unison: 1,
+            detune_cents: 12.0,
+            width: 0.5,
         }
     }
 }
@@ -385,6 +397,24 @@ impl PvParams {
             .with_unit(" s")
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
             spread: FloatParam::new("Spread", d.spread, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_unit(" %")
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage()),
+            unison: IntParam::new(
+                "Unison",
+                d.unison,
+                IntRange::Linear { min: 1, max: engine::MAX_UNISON as i32 },
+            )
+            .with_value_to_string(Arc::new(|v| if v == 1 { "Off".into() } else { format!("{v}x") }))
+            .with_string_to_value(Arc::new(|s| {
+                let s = s.trim().trim_end_matches(['x', 'X']);
+                if s.eq_ignore_ascii_case("off") { Some(1) } else { s.trim().parse().ok() }
+            })),
+            detune: FloatParam::new("Detune", d.detune_cents, FloatRange::Linear { min: 0.0, max: 50.0 })
+                .with_step_size(0.1)
+                .with_unit(" ct")
+                .with_value_to_string(formatters::v2s_f32_rounded(1)),
+            width: FloatParam::new("Width", d.width, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_unit(" %")
                 .with_value_to_string(formatters::v2s_f32_percentage(0))
                 .with_string_to_value(formatters::s2v_f32_percentage()),
@@ -827,6 +857,9 @@ impl Plugin for PvSynth {
             gesture,
             gesture_rate,
             spread: self.params.spread.value(),
+            unison: self.params.unison.value() as usize,
+            detune: self.params.detune.value(),
+            width: self.params.width.value(),
             loop_start: self.params.loop_start.value(),
             loop_end: self.params.loop_end.value(),
             loop_mode: self.params.loop_mode.value(),
