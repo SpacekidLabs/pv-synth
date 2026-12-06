@@ -601,6 +601,22 @@ pub struct PvSynth {
     sample_rate: f32,
     /// Last pitch-bend wheel value in -1..1 (re-scaled whenever the bend range changes).
     bend: f32,
+    /// Dropped last: says the instance is gone (PVSYNTH_DIAG).
+    _gone: Gone,
+}
+
+struct Gone;
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        diag("drop: done");
+    }
+}
+
+impl Drop for PvSynth {
+    fn drop(&mut self) {
+        diag("drop: start");
+    }
 }
 
 impl Default for PvSynth {
@@ -662,6 +678,7 @@ impl Default for PvSynth {
             beat_length: 0.0,
             sample_rate: 48_000.0,
             bend: 0.0,
+            _gone: Gone,
         }
     }
 }
@@ -852,6 +869,7 @@ impl Plugin for PvSynth {
     type BackgroundTask = Task;
 
     fn params(&self) -> Arc<dyn Params> {
+        diag("params");
         self.params.clone()
     }
 
