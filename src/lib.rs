@@ -605,11 +605,13 @@ pub struct PvSynth {
 
 impl Default for PvSynth {
     fn default() -> Self {
+        diag("default: start");
         let (to_audio, from_loader) = rtrb::RingBuffer::new(4);
         let (to_audio_b, from_loader_b) = rtrb::RingBuffer::new(4);
         let (to_garbage, garbage) = rtrb::RingBuffer::new(16);
         let (gui_notes, from_gui) = rtrb::RingBuffer::new(256);
         let params = PvParams::default();
+        diag("default: params made");
         // Standalone builds only: preload a sample given on the environment (handy for testing).
         #[cfg(feature = "standalone")]
         if let Ok(path) = std::env::var("PVSYNTH_SAMPLE") {
@@ -644,7 +646,12 @@ impl Default for PvSynth {
                 to_audio_b: Mutex::new(to_audio_b),
                 garbage: Mutex::new(garbage),
             }),
-            engine: Engine::new(),
+            engine: {
+                diag("default: engine");
+                let engine = Engine::new();
+                diag("default: engine made");
+                engine
+            },
             from_loader,
             from_loader_b,
             to_garbage,
@@ -656,6 +663,15 @@ impl Default for PvSynth {
             sample_rate: 48_000.0,
             bend: 0.0,
         }
+    }
+}
+
+/// Start-up steps on stderr when `PVSYNTH_DIAG` is set, to find where a host crashes
+/// (pv-synth#19: pluginval on Windows). Silent otherwise.
+fn diag(step: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("PVSYNTH_DIAG").is_some()) {
+        eprintln!("[pvsynth] {step}");
     }
 }
 
@@ -840,6 +856,7 @@ impl Plugin for PvSynth {
     }
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
+        diag("task executor");
         let shared = self.shared.clone();
         let params = self.params.clone();
         Box::new(move |task| match task {
@@ -871,23 +888,29 @@ impl Plugin for PvSynth {
         buffer_config: &BufferConfig,
         context: &mut impl InitContext<Self>,
     ) -> bool {
+        diag("initialize: start");
         self.shared
             .host_sample_rate
             .store(buffer_config.sample_rate, Ordering::Relaxed);
         self.sample_rate = buffer_config.sample_rate;
         if !self.engine.has_tuning() {
+            diag("initialize: MTS-ESP");
             if let Some(client) = tuning::MtsClient::new() {
                 self.engine.set_tuning(Box::new(client));
             }
+            diag("initialize: MTS-ESP done");
         }
         // Restoring a project (or a sample-rate change): load synchronously so offline bounces
         // have the sample from the very first block. `run_load` skips work if nothing changed.
         context.execute(Task::Load);
+        diag("initialize: loaded");
         self.shared.publish_path(&self.params.gesture_path.read().unwrap());
+        diag("initialize: done");
         true
     }
 
     fn reset(&mut self) {
+        diag("reset");
         self.engine.reset();
     }
 
@@ -897,6 +920,10 @@ impl Plugin for PvSynth {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        static FIRST_BLOCK: AtomicBool = AtomicBool::new(true);
+        if FIRST_BLOCK.swap(false, Ordering::Relaxed) {
+            diag("process: first block");
+        }
         // Pick up a freshly analysed sample; send the old one away to be freed elsewhere.
         while let Ok(analysis) = self.from_loader.pop() {
             if let Some(old) = self.engine.set_analysis(analysis) {

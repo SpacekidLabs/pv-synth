@@ -49,6 +49,9 @@ jobs:
 
       - name: Run pluginval on the VST3
         continue-on-error: true
+        env:
+          # The plugin prints its start-up steps, so a crash shows how far it got (#19).
+          PVSYNTH_DIAG: "1"
         run: |
           set -o pipefail
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
