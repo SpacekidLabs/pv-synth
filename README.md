@@ -1,6 +1,6 @@
 # PV Synth
 
-**A real-time phase vocoder instrument (VST3 / CLAP) written in Rust.** Load a sample, scrub through it, freeze any moment into an endless drone, play it chromatically from MIDI or your computer keyboard, and dial phase coherence from crisp to a smeared, PaulStretch-style wash.
+**A real-time phase vocoder instrument (VST3 / CLAP / AU) written in Rust.** Load a sample, scrub through it, freeze any moment into an endless drone, play it chromatically from MIDI or your computer keyboard, morph it into a second sample, and dial phase coherence from crisp to a smeared, PaulStretch-style wash.
 
 ![PV Synth playing three notes from the computer keyboard](docs/screenshot-notes.png)
 
@@ -15,10 +15,13 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Transient preservation.** Onsets found in the sample re-align the phases across frequency, so attacks stay sharp instead of smearing.
 - **Noise and smear controls.** Quiet bins can get random phase for natural-sounding air (Noise). Smear blends from a coherent phase vocoder to fully diffuse spectral wash.
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
+- **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
+- **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
+- **Sounds.** 31 factory sounds (pads, drones, keys, textures, metal, motion, bass, morph), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
-- **Velocity** can move a note's start, smear it or change its brightness, in either direction.
+- **Velocity** can move a note's start, smear it, change its brightness or morph it, in either direction.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
 - **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
@@ -49,8 +52,9 @@ It installs the three plugins and the factory sounds' samples, and nothing else:
 | Host | Format | Result |
 |---|---|---|
 | Ableton Live (macOS) | VST3 | Works: loading samples, save and reopen, automation, computer keyboard, NOTES and DRONE |
+| `auval` (macOS) | AU | Passes Apple's Audio Unit validation |
 
-The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
+The AU hasn't been tried in Logic Pro or GarageBand yet, and the CLAP not in a CLAP host. Reports from other DAWs are welcome.
 
 ## Playing it
 
@@ -59,6 +63,17 @@ The CLAP hasn't been tried in a CLAP host yet. Reports from other DAWs are welco
    - **NOTES** (default): MIDI notes and the computer keyboard start voices, transposed relative to **Root**.
    - **DRONE**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
+
+Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours.
+
+### Morph
+
+1. Drop a second file onto the **B** strip under the waveform, or click **Load B…**. It's saved with the project like the first one.
+2. Turn **MORPH** from 0 % (only A) to 100 % (only B). B is read at the same relative point as A, so samples of different lengths line up, and it's moved to A's pitch.
+3. **BLEND** mixes both samples' partials under formants that glide from A's to B's. **COLOUR** keeps A's partials and movement and only takes on B's formants: A, sung through B.
+4. **VEL** lets harder notes (or, below zero, softer ones) morph further.
+
+**Remove** takes B away. Without a B, Morph does nothing.
 
 ### Gestures
 
@@ -104,8 +119,14 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
 | | Formant | Moves the spectral envelope up or down, for notes, drone and freeze. At 0 it stays where the sample has it |
 | | Fine | Fine tuning in cents, for notes and the drone. When a sample has a clear pitch, a suggestion appears next to it: click to set Root and Fine |
-| | Bend | Pitch-bend range in semitones, for notes and the drone |
 | | Gain | Output level |
+| **Unison** | 1–4 | Copies each note plays. 1 = off. Taken when a note starts |
+| | Detune | Cents between the outermost copies and the note, 0–50 |
+| | Width | How far apart the copies are panned, 0–100 % |
+| **B strip** | Morph | 0 % = sample A, 100 % = sample B |
+| | Blend / Colour | Blend both samples' partials, or colour A with B's formants |
+| | Vel | Velocity to Morph: harder notes morph further; below zero, softer ones do |
+| **Footer** | Pitch Bend | Pitch-bend range in semitones, for notes and the drone |
 | **Header** | Mode | NOTES or DRONE |
 | | FFT | 2048 (tighter in time) or 4096 (smoother, better for drones). Changing it re-analyses the sample |
 | **Velocity** | Start | Harder notes start later in the loop region; below zero, softer notes do. Needs Retrigger |
@@ -114,9 +135,10 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | *(Retrigger)* | | On by default: each note starts its own playhead at Position. Off: notes follow the shared playhead. Automatable in your DAW; not shown in the GUI |
 
 On the waveform:
-- **White line:** the shared playhead. It turns blue when frozen.
-- **Green lines:** individual note playheads.
-- **Blue triangles:** start and end of the loop region. Drag them.
+- **Black line:** the shared playhead. It turns green when frozen.
+- **Blue lines:** individual note playheads.
+- **Orange marker:** Position.
+- **Black triangles:** start and end of the loop region. Drag them.
 - **Purple line:** the recorded gesture.
 - **Orange ticks:** onsets that will re-align phase at the current Transients setting.
 
@@ -142,6 +164,13 @@ On the waveform:
 
 New notes pre-fill their first few frames so they start at full level within about a millisecond, instead of fading in over a whole window.
 
+**Unison** copies share the note's analysis and run steps 1–7 each, with their own phases (random at the start), reading about 3 ms behind one another, detuned and panned equal-power, at 1/√copies.
+
+**Morph** happens between steps 1 and 2. Sample B's frame is read at the same relative position and its partials are moved to A's pitch. Both spectra are split into envelope and fine structure:
+- The envelope is interpolated in the log domain, so formants glide.
+- **Blend** pulls each side's partials towards that envelope (by at most 12 dB) and mixes them by power, keeping the frame's power between A's and B's. Each bin takes its phase advance from the stronger side, and the bins around each peak are phase-locked to it (identity phase locking), so the blend resynthesises as one sound.
+- **Colour** keeps A's partials and phases under the moving envelope.
+
 ## Project layout
 
 ```
@@ -150,6 +179,7 @@ src/
   engine.rs        real-time voices: playhead, phase accumulation, pitch shift, overlap-add
   analysis.rs      offline STFT, phase gradients, onset detection
   gesture.rs       the recorded scrub
+  library.rs       the sounds: factory list (Sounds/factory.json), user sounds, save and load
   pitch.rs         guesses a sample's root note
   tuning.rs        MTS-ESP client
   stft.rs          window, FFT wrapper, phase wrapping
@@ -183,12 +213,15 @@ cd pv-synth
 cargo xtask bundle pvsynth --release
 ```
 
-This produces `target/bundled/PV Synth.vst3` and `target/bundled/PV Synth.clap`. On macOS, copy them to your plugin folders and rescan:
+This produces `target/bundled/PV Synth.vst3` and `target/bundled/PV Synth.clap`. On macOS, `/usr/bin/python3 scripts/bundle-au.py` then wraps the CLAP as `target/bundled/PV Synth.component` (the AU). Copy them to your plugin folders and rescan:
 
 ```bash
 cp -R "target/bundled/PV Synth.vst3" ~/Library/Audio/Plug-Ins/VST3/
 cp -R "target/bundled/PV Synth.clap" ~/Library/Audio/Plug-Ins/CLAP/
+cp -R "target/bundled/PV Synth.component" ~/Library/Audio/Plug-Ins/Components/
 ```
+
+Factory sounds look for their samples in the installer's folder, then in this repository's `Sounds/`, so a build from source finds them.
 
 To build the universal installer: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` once, then `scripts/make-pkg.sh` (output in `target/pkg/`). Run `python3 scripts/third-party-licenses.py` after changing dependencies.
 
@@ -209,7 +242,7 @@ The README screenshots are rendered offscreen from the real editor code with a s
 
 ## Limitations
 
-- Samples are capped at 180 s. The spectral tables are about 3 × frames × bins × channels floats, so a long stereo file at FFT 4096 can use a few hundred MB.
+- Samples are capped at 180 s each (A and B). The spectral tables are about 3 × frames × bins × channels floats, so a long stereo file at FFT 4096 can use a few hundred MB.
 - The sample is stored in the project: about 25 MB for 3 minutes of 16-bit stereo, less for MP3 and OGG, more for 24-bit and float files.
 - Mono or stereo only. Files with more channels are folded down to stereo.
 - Aftertouch and the mod wheel aren't mapped yet.
