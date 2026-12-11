@@ -22,7 +22,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Velocity** can move a note's start, smear it, change its brightness or morph it, in either direction.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
-- **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
+- **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed (the Mode parameter, from your DAW).
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
 
 | Frozen drone with smear | Drag and drop a sample |
@@ -57,17 +57,15 @@ The AU hasn't been tried in Logic Pro or GarageBand yet, and the CLAP not in a C
 
 ## Playing it
 
-1. **Load a sample.** Drop a file onto the window or click **Load sample…**. The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
-2. **Pick a mode.**
-   - **NOTES** (default): MIDI notes start voices, transposed relative to **Root**.
-   - **DRONE**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.
+1. **Load a sample.** Drop a file onto the window or click **Load sample…** (under the waveform). The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
+2. **Play notes.** MIDI notes start voices, transposed relative to **Root**. (The Mode parameter, set from your DAW, switches to **Drone**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.)
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
 
 Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours.
 
 ### Morph
 
-1. Drop a second file onto the **B** strip under the waveform, or click **Load B…**. It's saved with the project like the first one.
+1. Drop a second file onto the **B** strip under the waveform. It's saved with the project like the first one.
 2. Turn **MORPH** from 0 % (only A) to 100 % (only B). B is read at the same relative point as A, so samples of different lengths line up, and it's moved to A's pitch.
 3. **BLEND** mixes both samples' partials under formants that glide from A's to B's. **COLOUR** keeps A's partials and movement and only takes on B's formants: A, sung through B.
 4. **VEL** lets harder notes (or, below zero, softer ones) morph further.
@@ -114,8 +112,8 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **B strip** | Morph | 0 % = sample A, 100 % = sample B |
 | | Blend / Colour | Blend both samples' partials, or colour A with B's formants |
 | | Vel | Velocity to Morph: harder notes morph further; below zero, softer ones do |
-| **Footer** | Pitch Bend | Pitch-bend range in semitones, for notes and the drone |
-| **Header** | Mode | NOTES or DRONE |
+| **Screen** | Bend | Pitch-bend range in semitones, for notes and the drone |
+| | Mode | NOTES or DRONE; a DAW parameter only, not in the window |
 | | FFT | 2048 (tighter in time) or 4096 (smoother, better for drones). Changing it re-analyses the sample |
 | **Velocity** | Start | Harder notes start later in the loop region; below zero, softer notes do. Needs Retrigger |
 | | Smear | Harder notes are more smeared; below zero, softer notes are |

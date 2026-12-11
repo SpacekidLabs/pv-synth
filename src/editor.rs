@@ -372,14 +372,12 @@ fn header(
         load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) });
     }
     const LEFT: f32 = 250.0;
-    const RIGHT: f32 = 114.0;
     const H: f32 = 68.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        // Title and logo, then Load.
-        ui.allocate_ui_with_layout(Vec2::new(LEFT, H), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(LEFT);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, 26.0), Sense::hover());
+        // Title and logo.
+        {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, H), Sense::hover());
             let painter = ui.painter();
             let title = painter.text(rect.left_center(), Align2::LEFT_CENTER, "PV SYNTH", FontId::monospace(19.0), TEXT);
             // As in ALIAS: a hairline, then the SpaceKidLabs logo in ink.
@@ -389,22 +387,10 @@ fn header(
                 Stroke::new(1.0, FAINT),
             );
             spacekidlabs(ui, Pos2::new(rule_x + 8.0, rect.center().y), 0.36, TEXT);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let load_button =
-                    egui::Button::new(RichText::new("Load…").size(12.0).color(TEXT)).min_size(Vec2::new(0.0, 26.0));
-                if ui.add_enabled(!loading, load_button).clicked() {
-                    open_dialog(ui.ctx(), false);
-                }
-                if loading {
-                    ui.spinner();
-                }
-            });
-        });
+        }
 
         // The screen: the sound, then how notes play it.
-        let screen_w = ui.available_width() - RIGHT - 12.0;
+        let screen_w = ui.available_width();
         egui::Frame::new()
             .fill(SCREEN)
             .corner_radius(CornerRadius::same(6))
@@ -448,6 +434,7 @@ fn header(
                         mini_in(ui, setter, &params.bend_range, "BEND", AMBER, on_screen);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
+                            fft_choice(ui, params, loading, load);
                             if shared.mts_connected.load(Ordering::Relaxed) {
                                 ui.label(RichText::new("MTS-ESP").monospace().size(10.0).color(LIT));
                             }
@@ -456,34 +443,25 @@ fn header(
                 });
             });
 
-        // Mode and FFT size.
-        ui.allocate_ui_with_layout(Vec2::new(RIGHT, H), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                let mode = params.mode.value();
-                let idx = if mode == PlayMode::Notes { 0 } else { 1 };
-                if let Some(i) = segmented(ui, &["NOTES", "DRONE"], idx, true, EDGE) {
-                    let m = if i == 0 { PlayMode::Notes } else { PlayMode::Drone };
-                    if m != mode {
-                        set(setter, &params.mode, m);
-                    }
-                }
-            });
-            let current = params.sample.read().unwrap().fft_size;
-            let sizes = crate::stft::FFT_SIZES;
-            let sel = sizes.iter().position(|&n| n == current).unwrap_or(0);
-            let labels: Vec<String> = sizes.iter().map(|n| n.to_string()).collect();
-            let labels: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-            let picked = ui.horizontal(|ui| segmented(ui, &labels, sel, !loading, EDGE));
-            picked.response.on_hover_text_at_pointer("FFT size: 4096 = smoother, 2048 = sharper attacks");
-            if let Some(i) = picked.inner {
-                if sizes[i] != current {
-                    params.sample.write().unwrap().fft_size = sizes[i];
-                    load(Task::Load);
-                }
-            }
-        });
     });
+}
+
+/// FFT size on the screen: the sizes in a row, the one in use in amber. Laid out right to left.
+fn fft_choice(ui: &mut egui::Ui, params: &PvParams, loading: bool, load: &dyn Fn(Task)) {
+    let current = params.sample.read().unwrap().fft_size;
+    for &n in crate::stft::FFT_SIZES.iter().rev() {
+        let on = n == current;
+        let text = RichText::new(n.to_string()).monospace().size(10.5).color(if on { AMBER } else { SCREEN_FAINT });
+        let response = ui
+            .add_enabled(!loading, egui::Label::new(text).sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text_at_pointer("FFT size: 4096 = smoother, 2048 = sharper attacks");
+        if response.clicked() && !on {
+            params.sample.write().unwrap().fft_size = n;
+            load(Task::Load);
+        }
+    }
+    ui.label(RichText::new("FFT").size(10.5).color(SCREEN_DIM));
 }
 
 /// The SpaceKidLabs logo as in ALIAS (brand/logo.svg): the 3:2 Lissajous mark, SPACEKID over a
@@ -1261,7 +1239,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 });
                 ui.add_space(6.0);
                 if shared.has_sample_b() {
-                    let clear = egui::Button::new(RichText::new("Remove").size(11.0).color(TEXT))
+                    let clear = egui::Button::new(RichText::new("Remove B").size(11.0).color(TEXT))
                         .fill(PANEL)
                         .stroke(Stroke::new(LINE, EDGE))
                         .corner_radius(CornerRadius::same(3));
@@ -1269,12 +1247,16 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                         load(Task::ClearB);
                     }
                 }
-                let button = egui::Button::new(RichText::new("Load B…").size(11.0).color(TEXT))
+                // Sample A (sample B comes by dropping a file on this line).
+                let button = egui::Button::new(RichText::new("Load sample…").size(11.0).color(TEXT))
                     .fill(PANEL)
                     .stroke(Stroke::new(LINE, EDGE))
                     .corner_radius(CornerRadius::same(3));
                 if ui.add_enabled(!loading, button).clicked() {
-                    open_dialog(ui.ctx(), true);
+                    open_dialog(ui.ctx(), false);
+                }
+                if loading {
+                    ui.spinner();
                 }
             });
         });
