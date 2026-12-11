@@ -376,7 +376,7 @@ fn header(
     const H: f32 = 68.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        // Title and logo, then Load and the gesture buttons.
+        // Title and logo, then Load.
         ui.allocate_ui_with_layout(Vec2::new(LEFT, H), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(LEFT);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, 26.0), Sense::hover());
@@ -397,7 +397,6 @@ fn header(
                 if ui.add_enabled(!loading, load_button).clicked() {
                     open_dialog(ui.ctx(), false);
                 }
-                gesture_buttons(ui, setter, params, shared);
                 if loading {
                     ui.spinner();
                 }
@@ -452,7 +451,6 @@ fn header(
                             if shared.mts_connected.load(Ordering::Relaxed) {
                                 ui.label(RichText::new("MTS-ESP").monospace().size(10.0).color(LIT));
                             }
-                            gesture_length(ui, setter, params);
                         });
                     });
                 });
@@ -516,46 +514,41 @@ fn spacekidlabs(ui: &egui::Ui, at: Pos2, s: f32, ink: Color32) -> f32 {
     right
 }
 
-/// Record a scrub and switch it on.
-fn gesture_buttons(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
-    let armed = shared.gesture_armed.load(Ordering::Relaxed);
-    if small_button(ui, "⏺ REC", armed, WARM)
-        .on_hover_text_at_pointer("Record a gesture\nThen drag across the waveform and let go")
-        .clicked()
-    {
-        shared.gesture_armed.store(!armed, Ordering::Relaxed);
-    }
+/// The gesture, over the waveform's top right corner (laid out right to left): record one by
+/// dragging across the waveform, switch it on, and its length.
+fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+    ui.spacing_mut().item_spacing.x = 6.0;
     if params.gesture_path.read().unwrap().points().is_some() {
+        let synced = params.gesture_sync.value();
+        let on_screen = (SCREEN_DIM, AMBER);
+        if synced {
+            mini_in(ui, setter, &params.gesture_beats, "", LILAC, on_screen);
+        } else {
+            mini_in(ui, setter, &params.gesture_seconds, "", LILAC, on_screen);
+        }
+        let unit = if synced { "SYNC" } else { "FREE" };
+        if ui
+            .add(egui::Label::new(RichText::new(unit).monospace().size(10.0).color(SCREEN_DIM)).sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text_at_pointer("Length of the gesture in beats (sync) or seconds (free)\nClick to switch")
+            .clicked()
+        {
+            set(setter, &params.gesture_sync, !synced);
+        }
         let on = params.gesture.value();
-        if small_button(ui, "GESTURE", on, VIOLET)
-            .on_hover_text_at_pointer("Notes and the drone follow the recorded gesture")
+        if small_button(ui, "PLAY GESTURE", on, VIOLET)
+            .on_hover_text_at_pointer("Notes and the drone move through the sample along the recorded gesture")
             .clicked()
         {
             set(setter, &params.gesture, !on);
         }
     }
-}
-
-/// The gesture's length, on the screen. Laid out right to left.
-fn gesture_length(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
-    if params.gesture_path.read().unwrap().points().is_none() {
-        return;
-    }
-    let synced = params.gesture_sync.value();
-    let on_screen = (SCREEN_DIM, AMBER);
-    if synced {
-        mini_in(ui, setter, &params.gesture_beats, "", LILAC, on_screen);
-    } else {
-        mini_in(ui, setter, &params.gesture_seconds, "", LILAC, on_screen);
-    }
-    let unit = if synced { "GESTURE SYNC" } else { "GESTURE FREE" };
-    if ui
-        .add(egui::Label::new(RichText::new(unit).monospace().size(10.0).color(SCREEN_DIM)).sense(Sense::click()))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text_at_pointer("Length of the gesture in beats (sync) or seconds (free)\nClick to switch")
+    let armed = shared.gesture_armed.load(Ordering::Relaxed);
+    if small_button(ui, "⏺ REC GESTURE", armed, WARM)
+        .on_hover_text_at_pointer("Record how the playhead moves:\nclick here, then drag across the waveform and let go")
         .clicked()
     {
-        set(setter, &params.gesture_sync, !synced);
+        shared.gesture_armed.store(!armed, Ordering::Relaxed);
     }
 }
 
@@ -791,7 +784,7 @@ fn waveform(
         Stroke::new(2.0, head_color),
     );
     if frozen {
-        let badge = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 22.0), Vec2::new(66.0, 18.0));
+        let badge = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + ruler_h + 10.0), Vec2::new(66.0, 18.0));
         painter.rect_filled(badge, 3.0, SCREEN);
         painter.rect_stroke(badge, 3.0, Stroke::new(LINE, MINT), StrokeKind::Inside);
         painter.text(badge.center(), Align2::CENTER_CENTER, "❄ FROZEN", FontId::proportional(11.0), MINT);
@@ -810,6 +803,26 @@ fn waveform(
             format!("{:.2}s", t * duration),
             FontId::monospace(10.0),
             SCREEN_DIM,
+        );
+    }
+
+    // The gesture's controls, top right; while armed, what to do next.
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left() + 8.0, rect.top() + ruler_h + 8.0),
+        Pos2::new(rect.right() - 8.0, rect.top() + ruler_h + 30.0),
+    );
+    // A child that takes no room in the layout, so nothing after the waveform moves.
+    let mut over = ui.new_child(
+        egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    gesture_controls(&mut over, setter, params, shared);
+    if shared.gesture_armed.load(Ordering::Relaxed) && st.recording.is_empty() {
+        painter.text(
+            wave.center(),
+            Align2::CENTER_CENTER,
+            "Drag across the waveform to record the gesture",
+            FontId::proportional(14.0),
+            SCREEN_TEXT,
         );
     }
 
@@ -1145,11 +1158,11 @@ fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<L
         LoopMode::PingPong => ("PING-PONG", LoopMode::OneShot),
         LoopMode::OneShot => ("ONE-SHOT", LoopMode::Loop),
     };
-    let button = egui::Button::new(RichText::new(label).size(11.0).color(TEXT))
+    let button = egui::Button::new(RichText::new(label).size(12.0).strong().color(TEXT))
         .fill(PANEL)
         .stroke(Stroke::new(LINE, EDGE))
         .corner_radius(CornerRadius::same(3))
-        .min_size(Vec2::new(90.0, 22.0));
+        .min_size(Vec2::new(90.0, 26.0));
     if ui
         .add(button)
         .on_hover_text_at_pointer("Loop Mode\nClick for the next one")
@@ -1289,7 +1302,7 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
         .fill(if on { color } else { PANEL })
         .stroke(Stroke::new(LINE, EDGE))
         .corner_radius(CornerRadius::same(3))
-        .min_size(Vec2::new(90.0, 30.0));
+        .min_size(Vec2::new(90.0, 26.0));
     if ui.add(button).clicked() {
         set(setter, param, !on);
     }

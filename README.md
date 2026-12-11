@@ -76,8 +76,8 @@ Or start from a sound: the browser in the header lists the factory sounds by cat
 
 ### Gestures
 
-1. Click **REC**, drag across the waveform and let go. The movement and its timing become the gesture, and the loop region is set to the stretch it covers.
-2. Play. Each note follows the gesture from its own start, and so does the drone. **GESTURE** switches it on and off.
+1. Click **⏺ REC GESTURE** (top right of the waveform), drag across the waveform and let go. The movement and its timing become the gesture, and the loop region is set to the stretch it covers.
+2. Play. Each note follows the gesture from its own start, and so does the drone. **PLAY GESTURE** switches it on and off, and the length beside it (SYNC beats or FREE seconds) sets how long one pass takes.
 3. Next to it, **FREE** or **SYNC** sets the length in seconds or in beats. The drone, and notes without Retrigger, stay on the host's beats while it plays.
 
 The gesture fills the loop region, so moving the region moves the gesture. Loop mode, Speed and Freeze work on it as well; Position doesn't, except while recording. It's saved with the project and drawn on the waveform, with time running downwards.
