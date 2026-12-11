@@ -45,28 +45,43 @@ pub fn window_size_for(width: f32) -> (u32, u32) {
     (width.round() as u32, (width * HEIGHT as f32 / WIDTH as f32).round() as u32)
 }
 
-/// "Lab paper": warm paper, ink outlines, flat colour.
+/// "Device": a grey instrument body, a black lit screen, coloured knob caps.
 mod palette {
     use super::Color32;
-    /// The paper the panels sit on.
-    pub const BG: Color32 = Color32::from_rgb(242, 238, 228);
-    /// Panels, buttons and the waveform's well.
-    pub const PANEL: Color32 = Color32::from_rgb(255, 253, 248);
-    pub const WELL: Color32 = Color32::from_rgb(255, 253, 248);
-    /// Ink: outlines and text.
-    pub const EDGE: Color32 = Color32::from_rgb(22, 22, 26);
-    pub const TEXT: Color32 = Color32::from_rgb(22, 22, 26);
-    pub const DIM: Color32 = Color32::from_rgb(84, 80, 74);
-    pub const FAINT: Color32 = Color32::from_rgb(128, 121, 110);
-    /// Knob tracks, grid lines, keys out of the typing range.
-    pub const TRACK: Color32 = Color32::from_rgb(228, 222, 209);
-    pub const GRID: Color32 = Color32::from_rgb(236, 231, 220);
+    /// The body the controls sit on.
+    pub const BG: Color32 = Color32::from_rgb(207, 207, 203);
+    /// The controls panel, buttons and pop-ups.
+    pub const PANEL: Color32 = Color32::from_rgb(226, 226, 222);
+    /// Ink: outlines and text on the body.
+    pub const EDGE: Color32 = Color32::from_rgb(27, 27, 30);
+    pub const TEXT: Color32 = Color32::from_rgb(27, 27, 30);
+    pub const DIM: Color32 = Color32::from_rgb(58, 58, 62);
+    pub const FAINT: Color32 = Color32::from_rgb(102, 102, 106);
+    /// Knob tracks, dividers, keys out of the typing range.
+    pub const TRACK: Color32 = Color32::from_rgb(185, 185, 180);
     pub const ACCENT: Color32 = Color32::from_rgb(31, 95, 209);
     pub const ACCENT_SOFT: Color32 = Color32::from_rgb(160, 184, 230);
-    pub const WARM: Color32 = Color32::from_rgb(224, 83, 31);
+    pub const WARM: Color32 = Color32::from_rgb(214, 74, 28);
     pub const ICE: Color32 = Color32::from_rgb(14, 138, 110);
-    pub const VIOLET: Color32 = Color32::from_rgb(122, 63, 208);
-    pub const VIOLET_SOFT: Color32 = Color32::from_rgb(200, 180, 236);
+    pub const VIOLET: Color32 = Color32::from_rgb(107, 63, 208);
+    /// The screen: waveform, sample B and the sound name.
+    pub const SCREEN: Color32 = Color32::from_rgb(14, 16, 19);
+    pub const SCREEN_LINE: Color32 = Color32::from_rgb(34, 40, 50);
+    pub const SCREEN_GRID: Color32 = Color32::from_rgb(26, 30, 37);
+    pub const SCREEN_TEXT: Color32 = Color32::from_rgb(232, 232, 232);
+    pub const SCREEN_DIM: Color32 = Color32::from_rgb(138, 147, 163);
+    pub const SCREEN_FAINT: Color32 = Color32::from_rgb(91, 99, 112);
+    pub const LIT: Color32 = Color32::from_rgb(111, 178, 255);
+    pub const LIT_SOFT: Color32 = Color32::from_rgb(47, 85, 130);
+    pub const AMBER: Color32 = Color32::from_rgb(255, 178, 63);
+    pub const LILAC: Color32 = Color32::from_rgb(180, 140, 255);
+    pub const LILAC_SOFT: Color32 = Color32::from_rgb(77, 58, 115);
+    pub const MINT: Color32 = Color32::from_rgb(63, 214, 176);
+    /// Knob caps, one colour per section.
+    pub const CAP_TIME: Color32 = Color32::from_rgb(242, 96, 58);
+    pub const CAP_PHASE: Color32 = AMBER;
+    pub const CAP_VOICE: Color32 = Color32::from_rgb(240, 240, 236);
+    pub const CAP_SPACE: Color32 = LILAC;
     /// Outline width.
     pub const LINE: f32 = 1.5;
 }
@@ -259,6 +274,7 @@ fn apply_style(ctx: &egui::Context) {
     visuals.window_fill = PANEL;
     visuals.window_stroke = Stroke::new(LINE, EDGE);
     visuals.extreme_bg_color = PANEL;
+    visuals.override_text_color = None;
     visuals.selection.bg_fill = ACCENT_SOFT;
     visuals.selection.stroke = Stroke::new(1.0, ACCENT);
     for w in [
@@ -308,45 +324,16 @@ fn draw(
         .show(ctx, |ui| {
             header(ui, setter, params, shared, load, st);
             ui.add_space(6.0);
-            waveform(ui, setter, params, shared, st);
-            ui.add_space(6.0);
-            sample_b(ui, setter, params, shared, load);
+            egui::Frame::new()
+                .fill(SCREEN)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    waveform(ui, setter, params, shared, st);
+                    sample_b(ui, setter, params, shared, load);
+                });
             ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let spread = |ui: &mut egui::Ui| {
-                    mini(ui, setter, &params.spread, "SPREAD", VIOLET);
-                };
-                section(ui, "TIME", spread, |ui| {
-                    knob(ui, setter, &params.position, "POSITION", WARM, false);
-                    knob(ui, setter, &params.speed, "SPEED", ICE, true);
-                    ui.vertical(|ui| {
-                        ui.add_space(14.0);
-                        toggle(ui, setter, &params.freeze, "❄ FREEZE", ICE);
-                        loop_mode_button(ui, setter, &params.loop_mode);
-                    });
-                });
-                section(ui, "PHASE", |_| {}, |ui| {
-                    knob(ui, setter, &params.transient_preserve, "TRANSIENTS", WARM, false);
-                    knob(ui, setter, &params.noise_threshold, "NOISE", VIOLET, false);
-                    knob(ui, setter, &params.incoherence, "SMEAR", VIOLET, false);
-                });
-                let tuning = |ui: &mut egui::Ui| {
-                    mini(ui, setter, &params.fine, "FINE", ACCENT);
-                    root_suggestion(ui, setter, params, shared);
-                };
-                section(ui, "VOICE", tuning, |ui| {
-                    knob(ui, setter, &params.attack, "ATTACK", ACCENT, false);
-                    knob(ui, setter, &params.release, "RELEASE", ACCENT, false);
-                    if params.mode.value() == PlayMode::Drone {
-                        knob(ui, setter, &params.drone_pitch, "PITCH", ACCENT, true);
-                    } else {
-                        knob(ui, setter, &params.root_note, "ROOT", ACCENT, false);
-                    }
-                    knob(ui, setter, &params.formant, "FORMANT", VIOLET, true);
-                    knob(ui, setter, &params.gain, "GAIN", TEXT, false);
-                });
-                section(ui, "UNISON", |_| {}, |ui| unison(ui, setter, params));
-            });
+            controls(ui, setter, params, shared);
             ui.add_space(8.0);
             piano(ui, params, shared, st);
             ui.add_space(4.0);
@@ -356,6 +343,66 @@ fn draw(
     browser(ctx, setter, params, shared, load, st);
     drop_overlay(ctx);
     ctx.request_repaint();
+}
+
+/// One grey panel with every knob, sections side by side with a line between them.
+fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+    egui::Frame::new()
+        .fill(PANEL)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(4, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let spread = |ui: &mut egui::Ui| mini(ui, setter, &params.spread, "SPREAD", WARM);
+                section(ui, "TIME", spread, |ui| {
+                    knob(ui, setter, &params.position, "POSITION", CAP_TIME, false);
+                    knob(ui, setter, &params.speed, "SPEED", CAP_TIME, true);
+                    ui.vertical(|ui| {
+                        ui.add_space(10.0);
+                        toggle(ui, setter, &params.freeze, "❄ FREEZE", ICE);
+                        loop_mode_button(ui, setter, &params.loop_mode);
+                    });
+                });
+                divider(ui);
+                section(ui, "PHASE", |_| {}, |ui| {
+                    knob(ui, setter, &params.transient_preserve, "TRANSIENTS", CAP_PHASE, false);
+                    knob(ui, setter, &params.noise_threshold, "NOISE", CAP_PHASE, false);
+                    knob(ui, setter, &params.incoherence, "SMEAR", CAP_PHASE, false);
+                });
+                divider(ui);
+                let tuning = |ui: &mut egui::Ui| {
+                    mini(ui, setter, &params.fine, "FINE", ACCENT);
+                    root_suggestion(ui, setter, params, shared);
+                };
+                section(ui, "VOICE", tuning, |ui| {
+                    knob(ui, setter, &params.attack, "ATTACK", CAP_VOICE, false);
+                    knob(ui, setter, &params.release, "RELEASE", CAP_VOICE, false);
+                    if params.mode.value() == PlayMode::Drone {
+                        knob(ui, setter, &params.drone_pitch, "PITCH", CAP_VOICE, true);
+                    } else {
+                        knob(ui, setter, &params.root_note, "ROOT", CAP_VOICE, false);
+                    }
+                    knob(ui, setter, &params.formant, "FORMANT", CAP_VOICE, true);
+                    knob(ui, setter, &params.gain, "GAIN", CAP_VOICE, false);
+                });
+                divider(ui);
+                section(ui, "MORPH", |_| {}, |ui| {
+                    knob(ui, setter, &params.morph, "MORPH", CAP_SPACE, false);
+                });
+                divider(ui);
+                section(ui, "UNISON", |ui| unison_count(ui, setter, params), |ui| {
+                    knob(ui, setter, &params.detune, "DETUNE", CAP_SPACE, false);
+                    knob(ui, setter, &params.width, "WIDTH", CAP_SPACE, false);
+                });
+            });
+        });
+}
+
+fn divider(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 108.0), Sense::hover());
+    ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 4.0)), 0.0, TRACK);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -372,8 +419,8 @@ fn header(
 ) {
     let loading = shared.loading.load(Ordering::Acquire);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("PV SYNTH").size(20.0).strong().color(TEXT));
-        ui.label(RichText::new("phase vocoder").size(12.0).color(DIM));
+        ui.label(RichText::new("PV SYNTH").monospace().size(19.0).strong().color(TEXT));
+        ui.label(RichText::new("SPACEKID LABS").monospace().size(9.0).color(FAINT));
         ui.add_space(8.0);
         sound_picker(ui, setter, params, shared, load, st, loading);
         ui.add_space(4.0);
@@ -397,7 +444,7 @@ fn header(
             let sizes = crate::stft::FFT_SIZES;
             let sel = sizes.iter().position(|&n| n == current).unwrap_or(0);
             // Right-to-left layout: add in reverse so they read left-to-right.
-            if let Some(i) = segmented(ui, &["4096", "2048"], 1 - sel, !loading) {
+            if let Some(i) = segmented(ui, &["4096", "2048"], 1 - sel, !loading, EDGE) {
                 let n = sizes[1 - i];
                 if n != current {
                     params.sample.write().unwrap().fft_size = n;
@@ -408,7 +455,7 @@ fn header(
             ui.add_space(10.0);
             let mode = params.mode.value();
             let idx = if mode == PlayMode::Notes { 1 } else { 0 };
-            if let Some(i) = segmented(ui, &["DRONE", "NOTES"], idx, true) {
+            if let Some(i) = segmented(ui, &["DRONE", "NOTES"], idx, true, EDGE) {
                 let m = if i == 1 { PlayMode::Notes } else { PlayMode::Drone };
                 if m != mode {
                     set(setter, &params.mode, m);
@@ -500,7 +547,7 @@ fn small_button(ui: &mut egui::Ui, label: &str, on: bool, color: Color32) -> egu
 }
 
 /// A row of mutually exclusive pill buttons. Returns the clicked index.
-fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool) -> Option<usize> {
+fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool, on_fill: Color32) -> Option<usize> {
     let mut clicked = None;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -511,7 +558,7 @@ fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool)
                 .strong()
                 .color(if on { PANEL } else { TEXT });
             let button = egui::Button::new(text)
-                .fill(if on { ACCENT } else { PANEL })
+                .fill(if on { on_fill } else { PANEL })
                 .stroke(Stroke::new(LINE, EDGE))
                 .corner_radius(CornerRadius::same(3))
                 .min_size(Vec2::new(0.0, 24.0));
@@ -534,10 +581,10 @@ fn waveform(
     shared: &Shared,
     st: &mut EditorState,
 ) {
-    let size = Vec2::new(ui.available_width(), 178.0);
+    let size = Vec2::new(ui.available_width(), 172.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, WELL);
+    painter.rect_filled(rect, 0.0, SCREEN);
 
     let ruler_h = 16.0;
     let wave = Rect::from_min_max(
@@ -555,14 +602,14 @@ fn waveform(
             Align2::CENTER_CENTER,
             "Drop an audio file here  ·  or click Load sample…",
             FontId::proportional(15.0),
-            DIM,
+            SCREEN_DIM,
         );
         painter.text(
             rect.center() + Vec2::new(0.0, 22.0),
             Align2::CENTER_CENTER,
             AUDIO_EXTENSIONS.join("  ").to_uppercase(),
             FontId::monospace(10.0),
-            FAINT,
+            SCREEN_FAINT,
         );
         return;
     }
@@ -578,18 +625,18 @@ fn waveform(
         let x = x_at(t / duration);
         painter.line_segment(
             [Pos2::new(x, rect.top() + ruler_h - 4.0), Pos2::new(x, rect.top() + ruler_h)],
-            Stroke::new(1.0, FAINT),
+            Stroke::new(1.0, SCREEN_FAINT),
         );
         painter.line_segment(
             [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, SCREEN_GRID),
         );
         painter.text(
             Pos2::new(x + 3.0, rect.top() + 2.0),
             Align2::LEFT_TOP,
             format_time(t, step),
             FontId::monospace(9.5),
-            FAINT,
+            SCREEN_FAINT,
         );
         t += step;
     }
@@ -597,7 +644,7 @@ fn waveform(
     // Waveform body.
     painter.line_segment(
         [Pos2::new(wave.left(), mid), Pos2::new(wave.right(), mid)],
-        Stroke::new(1.0, TRACK),
+        Stroke::new(1.0, SCREEN_LINE),
     );
     let n = info.overview.len() as f32;
     let playhead = shared.playhead.load(Ordering::Relaxed);
@@ -605,11 +652,7 @@ fn waveform(
         let pos = (i as f32 + 0.5) / n;
         let x = x_at(pos);
         // Brighter left of the playhead: shows what's been played in this pass.
-        let color = if pos <= playhead {
-            ACCENT
-        } else {
-            ACCENT_SOFT
-        };
+        let color = if pos <= playhead { LIT } else { LIT_SOFT };
         painter.line_segment(
             [
                 Pos2::new(x, mid - mx.clamp(-1.0, 1.0) * half),
@@ -624,7 +667,7 @@ fn waveform(
     for &(pos, strength) in &info.onsets {
         let x = x_at(pos);
         let active = tp > 0.0 && strength >= 1.0 - tp;
-        let (color, h) = if active { (WARM, 7.0) } else { (FAINT, 4.0) };
+        let (color, h) = if active { (AMBER, 7.0) } else { (SCREEN_FAINT, 4.0) };
         painter.line_segment(
             [Pos2::new(x, wave.bottom() - h), Pos2::new(x, wave.bottom())],
             Stroke::new(1.5, color),
@@ -635,13 +678,13 @@ fn waveform(
     // Outside the loop region, and the region's handles.
     let (loop_a, loop_b) = (params.loop_start.value(), params.loop_end.value());
     let (xa, xb) = (x_at(loop_a.min(loop_b)), x_at(loop_a.max(loop_b)));
-    let shade = Color32::from_rgba_unmultiplied(242, 238, 228, 200);
+    let shade = Color32::from_rgba_unmultiplied(14, 16, 19, 170);
     for (from, to) in [(wave.left(), xa), (xb, wave.right())] {
         let outside = Rect::from_min_max(Pos2::new(from, wave.top()), Pos2::new(to, wave.bottom()));
         painter.rect_filled(outside, 0.0, shade);
     }
     let bar_y = wave.top() - 4.0;
-    painter.line_segment([Pos2::new(xa, bar_y), Pos2::new(xb, bar_y)], Stroke::new(1.5, EDGE));
+    painter.line_segment([Pos2::new(xa, bar_y), Pos2::new(xb, bar_y)], Stroke::new(1.5, SCREEN_TEXT));
     for (x, dir) in [(xa, 1.0), (xb, -1.0)] {
         painter.add(egui::Shape::convex_polygon(
             vec![
@@ -649,13 +692,13 @@ fn waveform(
                 Pos2::new(x + 7.0 * dir, bar_y),
                 Pos2::new(x, wave.top() + 1.0),
             ],
-            EDGE,
+            SCREEN_TEXT,
             Stroke::NONE,
         ));
         if x > wave.left() + 0.5 && x < wave.right() - 0.5 {
             painter.line_segment(
                 [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
-                Stroke::new(1.5, EDGE),
+                Stroke::new(1.5, SCREEN_TEXT),
             );
         }
     }
@@ -681,14 +724,14 @@ fn waveform(
         None
     };
     if let Some(points) = shown {
-        painter.add(PathShape::line(points, Stroke::new(1.5, VIOLET)));
+        painter.add(PathShape::line(points, Stroke::new(1.5, LILAC)));
     }
 
     // Position marker (where retriggered notes start).
     let px = x_at(params.position.value());
     painter.line_segment(
         [Pos2::new(px, wave.top()), Pos2::new(px, wave.bottom())],
-        Stroke::new(1.0, WARM),
+        Stroke::new(1.0, AMBER),
     );
     painter.add(egui::Shape::convex_polygon(
         vec![
@@ -696,7 +739,7 @@ fn waveform(
             Pos2::new(px + 5.0, rect.top() + ruler_h),
             Pos2::new(px, rect.top() + ruler_h + 7.0),
         ],
-        WARM,
+        AMBER,
         Stroke::NONE,
     ));
 
@@ -707,15 +750,15 @@ fn waveform(
             let x = x_at(pos);
             painter.line_segment(
                 [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
-                Stroke::new(1.5, ACCENT),
+                Stroke::new(1.5, LIT),
             );
-            painter.circle_filled(Pos2::new(x, wave.top()), 2.5, ACCENT);
+            painter.circle_filled(Pos2::new(x, wave.top()), 2.5, LIT);
         }
     }
 
     // Master playhead.
     let frozen = params.freeze.value();
-    let head_color = if frozen { ICE } else { TEXT };
+    let head_color = if frozen { MINT } else { SCREEN_TEXT };
     let hx = x_at(playhead);
     painter.line_segment(
         [Pos2::new(hx, wave.top()), Pos2::new(hx, wave.bottom())],
@@ -723,9 +766,9 @@ fn waveform(
     );
     if frozen {
         let badge = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 22.0), Vec2::new(66.0, 18.0));
-        painter.rect_filled(badge, 3.0, PANEL);
-        painter.rect_stroke(badge, 3.0, Stroke::new(LINE, ICE), StrokeKind::Inside);
-        painter.text(badge.center(), Align2::CENTER_CENTER, "❄ FROZEN", FontId::proportional(11.0), ICE);
+        painter.rect_filled(badge, 3.0, SCREEN);
+        painter.rect_stroke(badge, 3.0, Stroke::new(LINE, MINT), StrokeKind::Inside);
+        painter.text(badge.center(), Align2::CENTER_CENTER, "❄ FROZEN", FontId::proportional(11.0), MINT);
     }
 
     // Hover readout.
@@ -733,18 +776,16 @@ fn waveform(
         let t = ((p.x - wave.left()) / wave.width()).clamp(0.0, 1.0);
         painter.line_segment(
             [Pos2::new(p.x, wave.top()), Pos2::new(p.x, wave.bottom())],
-            Stroke::new(1.0, FAINT),
+            Stroke::new(1.0, SCREEN_FAINT),
         );
         painter.text(
             Pos2::new(p.x + 5.0, wave.bottom() - 12.0),
             Align2::LEFT_CENTER,
             format!("{:.2}s", t * duration),
             FontId::monospace(10.0),
-            DIM,
+            SCREEN_DIM,
         );
     }
-
-    painter.rect_stroke(rect, 4.0, Stroke::new(LINE, EDGE), StrokeKind::Inside);
 
     // Drag a handle above the waveform to set the loop region; anywhere else, click or drag to
     // scrub (sets Position).
@@ -841,29 +882,26 @@ fn section(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(LINE, EDGE))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(12, 9))
+        .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.vertical(|ui| {
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.spacing_mut().item_spacing.x = 10.0;
                         ui.label(RichText::new(title).size(10.5).strong().color(DIM));
                         beside(ui);
                     });
                 });
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     add(ui)
                 });
             });
         });
 }
 
-const KNOB_SIZE: Vec2 = Vec2::new(58.0, 88.0);
+const KNOB_SIZE: Vec2 = Vec2::new(56.0, 86.0);
 const KNOB_R: f32 = 21.0;
 const ARC_START: f32 = 0.75 * PI;
 const ARC_SWEEP: f32 = 1.5 * PI;
@@ -896,22 +934,19 @@ fn knob<P: Param>(
     };
 
     let active = response.hovered() || response.dragged();
-    painter.add(PathShape::line(arc(0.0, 1.0, KNOB_R), Stroke::new(5.0, TRACK)));
+    painter.add(PathShape::line(arc(0.0, 1.0, KNOB_R), Stroke::new(3.0, TRACK)));
     let from = if bipolar { 0.5 } else { 0.0 };
     if (shown - from).abs() > 0.002 {
-        painter.add(PathShape::line(arc(from, shown, KNOB_R), Stroke::new(5.0, color)));
+        painter.add(PathShape::line(arc(from, shown, KNOB_R), Stroke::new(3.0, EDGE)));
     }
-    painter.circle(
-        center,
-        KNOB_R - 7.0,
-        if active { TRACK } else { PANEL },
-        Stroke::new(LINE, EDGE),
-    );
+    // The cap, in the section's colour; the pointer is white on dark caps, ink on light ones.
+    painter.circle(center, KNOB_R - 5.0, color, Stroke::new(if active { 2.5 } else { LINE }, EDGE));
+    let light = color.r() as u32 + color.g() as u32 + color.b() as u32 > 600;
     let th = angle(shown);
     let dir = Vec2::new(th.cos(), th.sin());
     painter.line_segment(
-        [center + dir * 3.0, center + dir * (KNOB_R - 7.0)],
-        Stroke::new(2.0, TEXT),
+        [center + dir * 4.0, center + dir * (KNOB_R - 7.0)],
+        Stroke::new(2.4, if light { TEXT } else { Color32::WHITE }),
     );
 
     painter.text(
@@ -926,7 +961,7 @@ fn knob<P: Param>(
         Align2::CENTER_CENTER,
         param.normalized_value_to_string(shown, true),
         FontId::monospace(10.5),
-        if active { color } else { TEXT },
+        TEXT,
     );
 
     knob_hint(response, param);
@@ -934,6 +969,18 @@ fn knob<P: Param>(
 
 /// A parameter as a short line of text, turned like a knob.
 fn mini<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &str, color: Color32) {
+    mini_in(ui, setter, param, label, color, (DIM, TEXT));
+}
+
+/// `mini` with its own label and value colours (on the screen).
+fn mini_in<P: Param>(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter,
+    param: &P,
+    label: &str,
+    color: Color32,
+    (dim, text): (Color32, Color32),
+) {
     let value = param.normalized_value_to_string(param.modulated_normalized_value(), true);
     // Wide enough for any value, so the text beside it stays put.
     let widest = [0.0, 1.0].map(|v| param.normalized_value_to_string(v, true).chars().count());
@@ -949,13 +996,13 @@ fn mini<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, param: &P, label: &st
     turn(ui, setter, param, &response);
     let active = response.hovered() || response.dragged();
     let painter = ui.painter();
-    painter.text(rect.left_center(), Align2::LEFT_CENTER, label, label_font, if active { TEXT } else { DIM });
+    painter.text(rect.left_center(), Align2::LEFT_CENTER, label, label_font, if active { text } else { dim });
     painter.text(
         rect.left_center() + Vec2::new(label_w, 0.0),
         Align2::LEFT_CENTER,
         value,
         value_font,
-        if active { color } else { TEXT },
+        if active { color } else { text },
     );
     knob_hint(response, param);
 }
@@ -1050,39 +1097,40 @@ fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<L
     }
 }
 
-/// Copies per note (1 = off), how far they're detuned and how wide they're panned.
-fn unison(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
-    ui.vertical(|ui| {
-        ui.add_space(6.0);
-        ui.scope(|ui| {
-            ui.spacing_mut().button_padding.x = 7.0;
-            let n = params.unison.value();
-            let picked = ui.horizontal(|ui| segmented(ui, &["1", "2", "3", "4"], (n - 1) as usize, true));
-            picked.response.on_hover_text_at_pointer("Unison\nCopies each note plays (1 = off)");
-            if let Some(i) = picked.inner {
-                set(setter, &params.unison, i as i32 + 1);
-            }
-        });
-        ui.add_space(10.0);
-        mini(ui, setter, &params.detune, "DETUNE", VIOLET);
-        ui.add_space(8.0);
-        mini(ui, setter, &params.width, "WIDTH", VIOLET);
-    });
+/// Copies per note (1 = off): four small boxes on the Unison title line.
+fn unison_count(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
+    let n = params.unison.value();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(4.0 * 16.0, 12.0), Sense::click());
+    let painter = ui.painter();
+    for i in 0..4 {
+        let r = Rect::from_min_size(rect.min + Vec2::new(i as f32 * 16.0, 0.0), Vec2::new(14.0, 12.0));
+        let on = i + 1 == n;
+        painter.rect_filled(r, 2.0, if on { EDGE } else { PANEL });
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+        painter.text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(10.0), if on { PANEL } else { TEXT });
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text_at_pointer("Unison\nCopies each note plays (1 = off)");
+    if response.clicked() {
+        if let Some(p) = response.interact_pointer_pos() {
+            let i = (((p.x - rect.left()) / 16.0) as i32).clamp(0, 3);
+            set(setter, &params.unison, i + 1);
+        }
+    }
 }
 
 /// Sample B and the Morph controls, under the waveform (pv-synth#25).
 fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared, load: &dyn Fn(Task)) {
     let loading = shared.loading.load(Ordering::Acquire);
-    let frame = egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(LINE, EDGE))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(10, 4));
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(line, 0.0, SCREEN_LINE);
+    let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 2));
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(RichText::new("B").size(13.0).strong().color(VIOLET));
+            ui.label(RichText::new("B").size(13.0).strong().color(LILAC));
             let info = shared.info_b.lock().unwrap();
             let has_b = !info.overview.is_empty();
             // B's waveform, with where it's read (it follows A's playhead by relative position).
@@ -1096,7 +1144,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 for (i, &(mn, mx)) in info.overview.iter().enumerate() {
                     let pos = (i as f32 + 0.5) / n;
                     let x = rect.left() + rect.width() * pos;
-                    let color = if pos <= playhead { VIOLET } else { VIOLET_SOFT };
+                    let color = if pos <= playhead { LILAC } else { LILAC_SOFT };
                     painter.line_segment(
                         [Pos2::new(x, mid - mx.clamp(-1.0, 1.0) * half), Pos2::new(x, mid - mn.clamp(-1.0, 1.0) * half + 0.6)],
                         Stroke::new(1.0, color),
@@ -1108,7 +1156,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                     Align2::LEFT_CENTER,
                     "Morph: drop a second sample here",
                     FontId::proportional(11.5),
-                    FAINT,
+                    SCREEN_FAINT,
                 );
             }
             let status = info.status.clone();
@@ -1117,18 +1165,18 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
             if !status.is_empty() {
                 let name = status.split(" — ").next().unwrap_or(&status).to_string();
                 ui.add(
-                    egui::Label::new(RichText::new(name).size(11.0).color(if error { WARM } else { DIM }))
+                    egui::Label::new(RichText::new(name).size(11.0).color(if error { AMBER } else { SCREEN_DIM }))
                         .truncate(),
                 )
                 .on_hover_text(status);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                mini(ui, setter, &params.velocity_morph, "VEL", VIOLET);
+                mini_in(ui, setter, &params.velocity_morph, "VEL", LILAC, (SCREEN_DIM, SCREEN_TEXT));
                 let colour = params.morph_mode.value() == crate::MorphMode::Colour;
                 ui.scope(|ui| {
                     ui.spacing_mut().button_padding.x = 7.0;
-                    let picked = ui.horizontal(|ui| segmented(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }, true));
+                    let picked = ui.horizontal(|ui| segmented(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }, true, VIOLET));
                     picked.response.on_hover_text_at_pointer(
                         "Blend: both samples' partials, under formants that glide\nColour: A's partials, coloured by B's formants",
                     );
@@ -1136,7 +1184,6 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                         set(setter, &params.morph_mode, if i == 0 { crate::MorphMode::Colour } else { crate::MorphMode::Blend });
                     }
                 });
-                mini(ui, setter, &params.morph, "MORPH", VIOLET);
                 ui.add_space(6.0);
                 if shared.has_sample_b() {
                     let clear = egui::Button::new(RichText::new("Remove").size(11.0).color(TEXT))
@@ -1160,7 +1207,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     let rect = shown.response.rect;
     ui.ctx().data_mut(|d| d.insert_temp(b_strip_id(), rect));
     if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) && over_b_strip(ui.ctx()) {
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, VIOLET), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, LILAC), StrokeKind::Inside);
     }
 }
 
@@ -1249,13 +1296,17 @@ fn handle_typing(ctx: &egui::Context, shared: &Shared, st: &mut EditorState) {
     }
 }
 
+/// White keys in and out of the typing range.
+const KEY_IN: Color32 = Color32::from_rgb(244, 244, 240);
+const KEY_OUT: Color32 = Color32::from_rgb(222, 222, 217);
+
 fn is_black(note: i32) -> bool {
     matches!(note.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
 }
 
 fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorState) {
     const OCTAVES: i32 = 4;
-    let size = Vec2::new(ui.available_width(), 96.0);
+    let size = Vec2::new(ui.available_width(), 104.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
@@ -1296,11 +1347,11 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
         let r = white_rect(i);
         let in_range = (typing_lo..=typing_hi).contains(&note);
         let fill = if lit(note) {
-            ACCENT_SOFT
+            LIT
         } else if in_range {
-            PANEL
+            KEY_IN
         } else {
-            TRACK
+            KEY_OUT
         };
         let r = r.expand2(Vec2::new(0.75, 0.0));
         painter.rect_filled(r, 0.0, fill);
@@ -1329,7 +1380,7 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
     }
     for note in (first..last).filter(|n| is_black(*n)) {
         let r = black_rect(note);
-        let fill = if lit(note) { ACCENT } else { EDGE };
+        let fill = if lit(note) { LIT_SOFT } else { EDGE };
         painter.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, fill);
         if let Some(l) = label_for(note) {
             painter.text(
@@ -1500,16 +1551,15 @@ fn sound_picker(
     let current = st.library.index_of(&name);
     let count = st.library.sounds.len();
     let frame = egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(LINE, EDGE))
-        .corner_radius(CornerRadius::same(3))
+        .fill(SCREEN)
+        .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::same(2));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let arrow = |ui: &mut egui::Ui, text: &str, tip: &str| {
             ui.add_enabled(
                 !loading && count > 0,
-                egui::Button::new(RichText::new(text).size(14.0).color(TEXT))
+                egui::Button::new(RichText::new(text).size(14.0).color(AMBER))
                     .frame(false)
                     .min_size(Vec2::new(24.0, 24.0)),
             )
@@ -1534,14 +1584,14 @@ fn sound_picker(
         let (rect, response) = ui.allocate_exact_size(Vec2::new(236.0, 24.0), Sense::click());
         let painter = ui.painter();
         if response.hovered() || st.browser.open {
-            painter.rect_filled(rect, 2.0, TRACK);
+            painter.rect_filled(rect, 2.0, SCREEN_LINE);
         }
         let mut x = rect.left() + 8.0;
         if !category.is_empty() {
             let tag = painter.layout_no_wrap(
                 category.to_uppercase(),
                 FontId::proportional(9.5),
-                category_color(&category),
+                SCREEN_DIM,
             );
             painter.galley(Pos2::new(x, rect.center().y - tag.size().y / 2.0), tag.clone(), TEXT);
             x += tag.size().x + 8.0;
@@ -1549,8 +1599,8 @@ fn sound_picker(
         let max = rect.right() - 20.0 - x;
         let mut job = egui::text::LayoutJob::simple_singleline(
             shown,
-            FontId::proportional(13.5),
-            if current.is_some() { TEXT } else { DIM },
+            FontId::monospace(12.5),
+            if current.is_some() { AMBER } else { SCREEN_DIM },
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(max);
         let text = ui.fonts(|f| f.layout_job(job));
@@ -1559,7 +1609,7 @@ fn sound_picker(
         let cy = rect.center().y;
         painter.add(PathShape::line(
             vec![Pos2::new(cx - 4.0, cy - 2.0), Pos2::new(cx, cy + 2.0), Pos2::new(cx + 4.0, cy - 2.0)],
-            Stroke::new(1.5, DIM),
+            Stroke::new(1.5, AMBER),
         ));
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
