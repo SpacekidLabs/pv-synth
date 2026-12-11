@@ -16,6 +16,8 @@ use std::f32::consts::{PI, TAU};
 
 pub const OUT_CHANNELS: usize = 2;
 pub const MAX_VOICES: usize = 8;
+/// Notes Mono remembers to fall back to.
+const MONO_STACK: usize = 16;
 /// Note number used for the always-on drone voice.
 const DRONE_NOTE: u8 = 255;
 /// Fade for voices that are cut off (stolen, choked) and for the drone's start.
@@ -345,6 +347,8 @@ struct Voice {
     ratio: f32,
     /// Further ratio from the MTS-ESP master, kept up to date while the voice sounds.
     tune: f32,
+    /// The pitch (ratio × tune) the voice plays now; glides toward ratio × tune.
+    pitch: f32,
     /// Incoherence added by velocity.
     smear: f32,
     /// Morph added by velocity.
@@ -383,6 +387,7 @@ impl Voice {
             env: 0.0,
             ratio: 1.0,
             tune: 1.0,
+            pitch: 1.0,
             smear: 0.0,
             morph: 0.0,
             tilt: vec![1.0; bins],
@@ -486,6 +491,15 @@ pub struct Engine {
     tuning: Option<Box<dyn TuningSource>>,
     /// Pitch-bend ratio applied to every voice.
     bend_ratio: f32,
+    /// Mono: one note voice; a new note while one is held moves that voice (legato).
+    mono: bool,
+    /// Glide time in seconds (0 = jump).
+    glide: f32,
+    /// The pitch of the note played last, where the next one glides from.
+    last_pitch: Option<f32>,
+    /// Held notes in Mono, oldest first: (note, channel, voice id, ratio, tune).
+    held: [(u8, u8, Option<i32>, f32, f32); MONO_STACK],
+    held_len: usize,
     /// Fading remains of voices that were cut off, as a ring read at `tail_pos`.
     tails: [Vec<f32>; OUT_CHANNELS],
     tail_pos: usize,
@@ -551,6 +565,11 @@ impl Engine {
             drone_on: false,
             tuning: None,
             bend_ratio: 1.0,
+            mono: false,
+            glide: 0.0,
+            last_pitch: None,
+            held: [(0, 0, None, 1.0, 1.0); MONO_STACK],
+            held_len: 0,
             tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
             tail_pos: 0,
             tail_left: 0,
@@ -676,6 +695,15 @@ impl Engine {
         connected
     }
 
+    /// Poly or Mono, and the glide time in seconds.
+    pub fn set_voice_mode(&mut self, mono: bool, glide_secs: f32) {
+        if mono != self.mono {
+            self.held_len = 0;
+        }
+        self.mono = mono;
+        self.glide = glide_secs.max(0.0);
+    }
+
     pub fn set_pitch_bend(&mut self, semitones: f32) {
         self.bend_ratio = 2f32.powf(semitones / 12.0);
     }
@@ -728,10 +756,76 @@ impl Engine {
                 tune = tuning::retuning(t.frequency(note, mts), note);
             }
         }
+        if self.mono {
+            // Remember it (moved to the top if it was held already).
+            self.forget(note, channel);
+            if self.held_len == MONO_STACK {
+                self.held.copy_within(1.., 0);
+                self.held_len -= 1;
+            }
+            self.held[self.held_len] = (note, channel, voice_id, ratio, tune);
+            self.held_len += 1;
+            // Legato: a held note's voice moves to the new note.
+            if let Some(i) = self.mono_voice() {
+                self.retune(i, note, channel, voice_id, ratio, tune);
+                return;
+            }
+            for v in &mut self.voices {
+                if v.active && v.note != DRONE_NOTE {
+                    v.releasing = true;
+                }
+            }
+        }
         self.start_voice(note, channel, voice_id, velocity, ratio, tune, start, p);
     }
 
+    /// The sounding, held note voice in Mono.
+    fn mono_voice(&self) -> Option<usize> {
+        self.voices.iter().position(|v| v.active && !v.releasing && v.note != DRONE_NOTE)
+    }
+
+    fn forget(&mut self, note: u8, channel: u8) {
+        let mut kept = 0;
+        for i in 0..self.held_len {
+            let h = self.held[i];
+            if !(h.0 == note && h.1 == channel) {
+                self.held[kept] = h;
+                kept += 1;
+            }
+        }
+        self.held_len = kept;
+    }
+
+    /// Move a voice to another note without starting it again; it glides there.
+    fn retune(&mut self, vi: usize, note: u8, channel: u8, voice_id: Option<i32>, ratio: f32, tune: f32) {
+        let v = &mut self.voices[vi];
+        v.note = note;
+        v.channel = channel;
+        v.voice_id = voice_id;
+        v.ratio = ratio;
+        v.tune = tune;
+        if self.glide <= 0.0 {
+            v.pitch = ratio * tune;
+        }
+        self.last_pitch = Some(ratio * tune);
+    }
+
     pub fn note_off(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
+        if self.mono {
+            self.forget(note, channel);
+            if let Some(i) = self.mono_voice() {
+                if matches(&self.voices[i], note, channel, voice_id) {
+                    if self.held_len > 0 {
+                        // Back to the last note still held.
+                        let (n, c, id, ratio, tune) = self.held[self.held_len - 1];
+                        self.retune(i, n, c, id, ratio, tune);
+                    } else {
+                        self.voices[i].releasing = true;
+                    }
+                }
+            }
+            return;
+        }
         for v in &mut self.voices {
             if v.active && !v.releasing && v.note != DRONE_NOTE && matches(v, note, channel, voice_id) {
                 v.releasing = true;
@@ -740,6 +834,7 @@ impl Engine {
     }
 
     pub fn choke(&mut self, note: u8, channel: u8, voice_id: Option<i32>) {
+        self.forget(note, channel);
         for i in 0..MAX_VOICES {
             let v = &self.voices[i];
             if v.active && v.note != DRONE_NOTE && matches(v, note, channel, voice_id) {
@@ -785,6 +880,14 @@ impl Engine {
 
     /// Release every note voice started on `channel`.
     pub fn release_channel(&mut self, channel: u8) {
+        let mut kept = 0;
+        for i in 0..self.held_len {
+            if self.held[i].1 != channel {
+                self.held[kept] = self.held[i];
+                kept += 1;
+            }
+        }
+        self.held_len = kept;
         for v in &mut self.voices {
             if v.active && v.note != DRONE_NOTE && v.channel == channel {
                 v.releasing = true;
@@ -793,6 +896,7 @@ impl Engine {
     }
 
     pub fn all_notes_off(&mut self) {
+        self.held_len = 0;
         for v in &mut self.voices {
             if v.note != DRONE_NOTE {
                 v.releasing = true;
@@ -879,6 +983,12 @@ impl Engine {
         v.env = 0.0;
         v.ratio = ratio;
         v.tune = tune;
+        let from = if note == DRONE_NOTE || self.glide <= 0.0 { None } else { self.last_pitch };
+        v.pitch = from.unwrap_or(ratio * tune);
+        let start_pitch = v.pitch;
+        if note != DRONE_NOTE {
+            self.last_pitch = Some(ratio * tune);
+        }
         // The drone has no velocity.
         let vel = |amount: f32| if note == DRONE_NOTE { 0.0 } else { by_velocity(amount, velocity) };
         v.smear = vel(p.velocity_smear);
@@ -932,6 +1042,8 @@ impl Engine {
         }
         let v = &mut self.voices[idx];
         v.out_pos = usize::MAX;
+        // Priming must not use up the glide.
+        v.pitch = start_pitch;
     }
 
     /// Produce one output sample per channel (sum of all voices).
@@ -1012,13 +1124,26 @@ impl Engine {
             hop: hop as f64,
             path: (p.gesture && self.has_path).then_some(&*self.path),
         };
+        let hop_secs = hop as f32 / a.sample_rate;
+        let glide = self.glide;
         let v = &mut self.voices[vi];
         let s = &mut self.scratch;
         let tables = &mut self.tables[self.size_idx];
         let own = if v.note == DRONE_NOTE {
             2f32.powf(p.drone_pitch / 12.0)
         } else {
-            v.ratio * v.tune
+            let target = v.ratio * v.tune;
+            if glide <= 0.0 {
+                v.pitch = target;
+            } else {
+                // Glide in octaves: most of the way there in the glide time.
+                let k = 1.0 - (-3.0 * hop_secs / glide).exp();
+                v.pitch *= (target / v.pitch).powf(k);
+                if (v.pitch / target - 1.0).abs() < 1e-4 {
+                    v.pitch = target;
+                }
+            }
+            v.pitch
         };
         let ratio = own * self.bend_ratio * 2f32.powf(p.fine / 1200.0);
 
@@ -2174,6 +2299,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mono_moves_one_voice_and_falls_back() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+        let p = params(1.0, true);
+        let env = EnvParams::from_ms(5.0, 50.0, sr);
+        e.set_voice_mode(true, 0.0);
+        let fifth = 2f32.powf(7.0 / 12.0);
+        e.note_on(60, 0, None, 1.0, 1.0, Some(0.2), &p);
+        for _ in 0..4_800 {
+            e.next_frame(&p, &env);
+        }
+        e.note_on(67, 0, None, 1.0, fifth, Some(0.2), &p);
+        assert_eq!(e.active_voices(), 1, "legato keeps one voice");
+        let up: Vec<f32> = (0..24_000).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert!((zc_freq(&up[4_800..], sr) - 440.0 * fifth).abs() < 4.0, "{}", zc_freq(&up[4_800..], sr));
+        // Letting go of the top note goes back to the one still held.
+        e.note_off(67, 0, None);
+        let back: Vec<f32> = (0..24_000).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert!((zc_freq(&back[4_800..], sr) - 440.0).abs() < 4.0, "{}", zc_freq(&back[4_800..], sr));
+        e.note_off(60, 0, None);
+        for _ in 0..9_600 {
+            e.next_frame(&p, &env);
+        }
+        assert_eq!(e.active_voices(), 0);
+    }
+
+    #[test]
+    fn glide_slides_to_the_new_note() {
+        let sr = 48_000.0;
+        let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+        let p = params(1.0, true);
+        let env = EnvParams::from_ms(5.0, 50.0, sr);
+        e.set_voice_mode(false, 0.5);
+        e.note_on(60, 0, None, 1.0, 1.0, Some(0.2), &p);
+        for _ in 0..4_800 {
+            e.next_frame(&p, &env);
+        }
+        e.note_off(60, 0, None);
+        let octave = 2.0;
+        e.note_on(72, 0, None, 1.0, octave, Some(0.2), &p);
+        // Early on it is still on its way up...
+        let early: Vec<f32> = (0..4_800).map(|_| e.next_frame(&p, &env)[0]).collect();
+        let f = zc_freq(&early, sr);
+        assert!(f > 450.0 && f < 800.0, "early {f}");
+        // ...and after the glide it is there.
+        for _ in 0..24_000 {
+            e.next_frame(&p, &env);
+        }
+        let late: Vec<f32> = (0..9_600).map(|_| e.next_frame(&p, &env)[0]).collect();
+        assert!((zc_freq(&late, sr) - 880.0).abs() < 6.0, "late {}", zc_freq(&late, sr));
     }
 
     #[test]

@@ -100,12 +100,14 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **Phase** | Transients | How strong an onset must be to re-align phases. 0 = off, 100 % = every detected onset |
 | | Noise | Bins quieter than this fraction of the frame's loudest bin get random phase |
 | | Smear | Blend from a coherent phase vocoder (0 %) to fully randomised phase (100 %) |
-| **Voice** | Attack / Release | Note fade-in and fade-out |
+| **Voice** | Poly / Mono | Poly: every note its own voice. Mono: one voice; a note played while another is held moves it there without starting again, and letting go goes back to the note still held |
+| | Attack / Release | Note fade-in and fade-out |
+| | Glide | Time to slide from the last note to the new one (0 = jump), in Poly and Mono |
 | | Root | The note that plays the sample at its original pitch |
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
 | | Formant | Moves the spectral envelope up or down, for notes, drone and freeze. At 0 it stays where the sample has it |
 | | Fine | Fine tuning in cents (±100), for notes and the drone. Hold **Shift** while turning Root (or Pitch in Drone mode) to change it; the knob then shows the cents |
-| | Gain | Output level |
+| | Gain | Output level. A safety limiter after it keeps the output under -0.3 dBFS, so it never clips |
 | **Unison** | 1–4 | Copies each note plays. 1 = off. Taken when a note starts |
 | | Detune | Cents between the outermost copies and the note, 0–50 |
 | | Width | How far apart the copies are panned, 0–100 % |

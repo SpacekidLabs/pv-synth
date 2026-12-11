@@ -41,6 +41,37 @@ const OVERVIEW_BUCKETS: usize = 1200;
 const AUDIO_EXTENSIONS: [&str; 6] = ["wav", "flac", "aif", "aiff", "mp3", "ogg"];
 
 #[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
+pub enum VoiceMode {
+    /// Every note gets its own voice.
+    #[name = "Poly"]
+    Poly,
+    /// One voice; a new note while one is held moves it there (legato).
+    #[name = "Mono"]
+    Mono,
+}
+
+/// The output never goes over this (-0.3 dBFS).
+const CEILING: f32 = 0.966;
+
+/// Safety limiter on the output: never over the ceiling. It turns down at once (both channels
+/// together) and comes back slowly. `gain` is its state, 1 = not limiting.
+fn limit(gain: &mut f32, l: f32, r: f32, release: f32) -> (f32, f32) {
+    let peak = l.abs().max(r.abs());
+    if peak * *gain > CEILING {
+        *gain = CEILING / peak;
+    } else {
+        *gain += (1.0f32.min(CEILING / peak.max(1e-9)) - *gain).max(0.0) * release;
+    }
+    if !gain.is_finite() {
+        *gain = 1.0;
+    }
+    let g = *gain;
+    let l = if l.is_finite() { (l * g).clamp(-CEILING, CEILING) } else { 0.0 };
+    let r = if r.is_finite() { (r * g).clamp(-CEILING, CEILING) } else { 0.0 };
+    (l, r)
+}
+
+#[derive(Enum, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum PlayMode {
     /// MIDI notes start voices, transposed relative to the root note.
     #[name = "MIDI Notes"]
@@ -181,6 +212,10 @@ pub struct PvParams {
     pub morph_mode: EnumParam<MorphMode>,
     #[id = "vel_morph"]
     pub velocity_morph: FloatParam,
+    #[id = "voice_mode"]
+    pub voice_mode: EnumParam<VoiceMode>,
+    #[id = "glide"]
+    pub glide: FloatParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -269,6 +304,8 @@ pub(crate) struct ParamDefaults {
     pub morph: f32,
     pub morph_mode: MorphMode,
     pub velocity_morph: f32,
+    pub voice_mode: VoiceMode,
+    pub glide_ms: f32,
 }
 
 impl Default for ParamDefaults {
@@ -307,6 +344,8 @@ impl Default for ParamDefaults {
             morph: 0.0,
             morph_mode: MorphMode::Blend,
             velocity_morph: 0.0,
+            voice_mode: VoiceMode::Poly,
+            glide_ms: 0.0,
         }
     }
 }
@@ -453,6 +492,14 @@ impl PvParams {
                 .with_string_to_value(formatters::s2v_f32_percentage()),
             morph_mode: EnumParam::new("Morph Mode", d.morph_mode),
             velocity_morph: bipolar_param("Velocity to Morph", d.velocity_morph),
+            voice_mode: EnumParam::new("Voice Mode", d.voice_mode),
+            glide: FloatParam::new(
+                "Glide",
+                d.glide_ms,
+                FloatRange::Skewed { min: 0.0, max: 2000.0, factor: FloatRange::skew_factor(-2.0) },
+            )
+            .with_step_size(1.0)
+            .with_unit(" ms"),
             formant: FloatParam::new("Formant", d.formant, FloatRange::Linear { min: -24.0, max: 24.0 })
                 .with_step_size(0.01)
                 .with_unit(" st")
@@ -602,6 +649,8 @@ pub struct PvSynth {
     sample_rate: f32,
     /// Last pitch-bend wheel value in -1..1 (re-scaled whenever the bend range changes).
     bend: f32,
+    /// The output limiter's gain (1 = not limiting).
+    limit_gain: f32,
     /// Dropped last: says the instance is gone (PVSYNTH_DIAG).
     _gone: Gone,
 }
@@ -679,6 +728,7 @@ impl Default for PvSynth {
             beat_length: 0.0,
             sample_rate: 48_000.0,
             bend: 0.0,
+            limit_gain: 1.0,
             _gone: Gone,
         }
     }
@@ -931,6 +981,7 @@ impl Plugin for PvSynth {
     fn reset(&mut self) {
         diag("reset");
         self.engine.reset();
+        self.limit_gain = 1.0;
     }
 
     fn process(
@@ -1051,6 +1102,13 @@ impl Plugin for PvSynth {
         self.shared.mts_connected.store(mts, Ordering::Relaxed);
         let bend_range = self.params.bend_range.value() as f32;
         self.engine.set_pitch_bend(self.bend * bend_range);
+        self.engine.set_voice_mode(
+            self.params.voice_mode.value() == VoiceMode::Mono,
+            self.params.glide.value() / 1000.0,
+        );
+        // Limiter release: back to full level in about 150 ms.
+        let release = 1.0 - (-1.0 / (0.05 * self.sample_rate)).exp();
+
         let root = self.params.root_note.value() as f32;
         let retrigger = self.params.retrigger.value();
 
@@ -1117,12 +1175,15 @@ impl Plugin for PvSynth {
 
             let gain = self.params.gain.smoothed.next();
             let out = self.engine.next_frame(&hop, &env);
+            let (l, r) = limit(&mut self.limit_gain, out[0] * gain, out[1] * gain, release);
             let n = frame.len();
             for (c, sample) in frame.iter_mut().enumerate() {
                 *sample = if n == 1 {
-                    0.5 * (out[0] + out[1]) * gain
+                    0.5 * (l + r)
+                } else if c == 0 {
+                    l
                 } else {
-                    out[c.min(1)] * gain
+                    r
                 };
             }
         }
@@ -1177,6 +1238,31 @@ clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_limiter_never_goes_over_and_lets_quiet_sound_through() {
+        let sr = 48_000.0f32;
+        let release = 1.0 - (-1.0 / (0.05 * sr)).exp();
+        let mut g = 1.0f32;
+        // Quiet: untouched.
+        for i in 0..4_800 {
+            let x = 0.5 * (i as f32 * 0.05).sin();
+            let (l, r) = limit(&mut g, x, -x, release);
+            assert_eq!((l, r), (x, -x));
+        }
+        // Far too loud (+12 dB over), and a NaN: never over the ceiling.
+        for i in 0..48_000 {
+            let x = 4.0 * (i as f32 * 0.05).sin();
+            let (l, r) = limit(&mut g, x, 0.3 * x, release);
+            assert!(l.abs() <= CEILING && r.abs() <= CEILING, "{l} {r}");
+        }
+        assert_eq!(limit(&mut g, f32::NAN, 0.1, release).0, 0.0);
+        // Then it comes back up.
+        for _ in 0..48_000 {
+            limit(&mut g, 0.1, 0.1, release);
+        }
+        assert!(g > 0.99, "{g}");
+    }
     use super::*;
 
     /// A temporary 16-bit mono WAV file, deleted when dropped.

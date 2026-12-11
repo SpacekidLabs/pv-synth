@@ -321,9 +321,10 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
                     knob(ui, setter, &params.incoherence, "SMEAR", CAP_PHASE, false);
                 });
                 divider(ui);
-                section(ui, "VOICE", |_| {}, |ui| {
+                section(ui, "VOICE", |ui| voice_mode_choice(ui, setter, params), |ui| {
                     knob(ui, setter, &params.attack, "ATTACK", CAP_VOICE, false);
                     knob(ui, setter, &params.release, "RELEASE", CAP_VOICE, false);
+                    knob(ui, setter, &params.glide, "GLIDE", CAP_VOICE, false);
                     if params.mode.value() == PlayMode::Drone {
                         pitch_knob(ui, setter, &params.drone_pitch, &params.fine, "PITCH", CAP_VOICE, true);
                     } else {
@@ -907,6 +908,8 @@ fn section(
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.y = 0.0;
                     ui.horizontal(|ui| {
+                        // Every title line the same height, so the knobs line up.
+                        ui.set_min_height(16.0);
                         ui.spacing_mut().item_spacing.x = 10.0;
                         ui.label(RichText::new(title).size(10.5).strong().color(DIM));
                         beside(ui);
@@ -1146,24 +1149,58 @@ fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<L
 /// Copies per note (1 = off): four small boxes on the Unison title line.
 fn unison_count(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
     let n = params.unison.value();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(4.0 * 16.0, 12.0), Sense::click());
+    let picked = tiny_choice(ui, &["1", "2", "3", "4"], (n - 1).clamp(0, 3) as usize, "Unison\nCopies each note plays (1 = off)");
+    if let Some(i) = picked {
+        set(setter, &params.unison, i as i32 + 1);
+    }
+}
+
+fn voice_mode_choice(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
+    let mono = params.voice_mode.value() == crate::VoiceMode::Mono;
+    let picked = tiny_choice(
+        ui,
+        &["POLY", "MONO"],
+        mono as usize,
+        "Poly: every note its own voice\nMono: one voice; playing legato moves it to the new note",
+    );
+    if let Some(i) = picked {
+        set(setter, &params.voice_mode, if i == 1 { crate::VoiceMode::Mono } else { crate::VoiceMode::Poly });
+    }
+}
+
+/// The screen button, small, for a section's title line: joined, one of them on.
+fn tiny_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize, hint: &str) -> Option<usize> {
+    let font = FontId::monospace(9.5);
+    let widths: Vec<f32> = labels
+        .iter()
+        .map(|l| ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), TEXT).size().x) + 10.0)
+        .map(|w| w.max(16.0))
+        .collect();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), 16.0), Sense::click());
     let painter = ui.painter();
-    for i in 0..4 {
-        let r = Rect::from_min_size(rect.min + Vec2::new(i as f32 * 16.0, 0.0), Vec2::new(14.0, 12.0));
-        let on = i + 1 == n;
-        painter.rect_filled(r, 2.0, if on { EDGE } else { PANEL });
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
-        painter.text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(10.0), if on { PANEL } else { TEXT });
-    }
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text_at_pointer("Unison\nCopies each note plays (1 = off)");
-    if response.clicked() {
-        if let Some(p) = response.interact_pointer_pos() {
-            let i = (((p.x - rect.left()) / 16.0) as i32).clamp(0, 3);
-            set(setter, &params.unison, i + 1);
+    let mut x = rect.left();
+    let mut clicked = None;
+    let pointer = response.interact_pointer_pos();
+    let last = labels.len() - 1;
+    for (i, (label, w)) in labels.iter().zip(&widths).enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, 16.0));
+        let corners = CornerRadius {
+            nw: if i == 0 { 3 } else { 0 },
+            sw: if i == 0 { 3 } else { 0 },
+            ne: if i == last { 3 } else { 0 },
+            se: if i == last { 3 } else { 0 },
+        };
+        let on = i == selected;
+        painter.rect_filled(r, corners, if on { AMBER } else { BUTTON_FILL });
+        painter.rect_stroke(r, corners, Stroke::new(1.0, if on { AMBER } else { BUTTON_EDGE }), StrokeKind::Inside);
+        painter.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), if on { SCREEN } else { SCREEN_TEXT });
+        if response.clicked() && pointer.is_some_and(|p| r.contains(p)) {
+            clicked = Some(i);
         }
+        x += w;
     }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(hint);
+    clicked
 }
 
 /// Sample B and the Morph controls, under the waveform (pv-synth#25).
