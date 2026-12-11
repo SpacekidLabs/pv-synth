@@ -336,8 +336,6 @@ fn draw(
             controls(ui, setter, params, shared);
             ui.add_space(8.0);
             piano(ui, params, shared, st);
-            ui.add_space(4.0);
-            footer(ui, setter, params, shared, st);
         });
 
     browser(ctx, setter, params, shared, load, st);
@@ -470,6 +468,14 @@ fn header(
         let row = Vec2::new(ui.available_width(), 13.0);
         ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
+            if shared.mts_connected.load(Ordering::Relaxed) {
+                ui.label(RichText::new("MTS-ESP").monospace().size(10.5).color(ACCENT));
+            }
+            mini(ui, setter, &params.bend_range, "PITCH BEND", ACCENT);
+            ui.add_space(4.0);
+            let (sep, _) = ui.allocate_exact_size(Vec2::new(1.5, 14.0), Sense::hover());
+            ui.painter().rect_filled(sep, 0.0, TRACK);
+            ui.add_space(4.0);
             mini(ui, setter, &params.velocity_bright, "BRIGHT", VIOLET);
             mini(ui, setter, &params.velocity_smear, "SMEAR", VIOLET);
             mini(ui, setter, &params.velocity_start, "START", WARM);
@@ -483,15 +489,11 @@ fn header(
                 gesture_controls(ui, setter, params, shared);
             });
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // Only what went wrong (a file that wouldn't load); the rest is on the screen.
                 let info = shared.info.lock().unwrap();
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&info.status)
-                            .size(11.5)
-                            .color(if info.error { WARM } else { DIM }),
-                    )
-                    .truncate(),
-                );
+                if info.error {
+                    ui.add(egui::Label::new(RichText::new(&info.status).size(11.5).color(WARM)).truncate());
+                }
             });
         });
     });
@@ -1306,7 +1308,7 @@ fn is_black(note: i32) -> bool {
 
 fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorState) {
     const OCTAVES: i32 = 4;
-    let size = Vec2::new(ui.available_width(), 104.0);
+    let size = Vec2::new(ui.available_width(), ui.available_height().max(96.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
@@ -1434,65 +1436,6 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
             });
         }
     }
-}
-
-fn footer(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared, st: &EditorState) {
-    let focused = ui.ctx().input(|i| i.focused);
-    let notes_mode = params.mode.value() == PlayMode::Notes;
-    ui.horizontal(|ui| {
-        if !notes_mode {
-            let cents = params.drone_pitch.value() + params.fine.value() / 100.0;
-            let pitch = params.root_note.value() as f32 + cents;
-            ui.label(
-                RichText::new(format!(
-                    "Drone at {} — switch MODE to NOTES to play from the keyboard",
-                    crate::pitch_name(pitch)
-                ))
-                .size(11.5)
-                .color(DIM),
-            );
-        } else if focused {
-            ui.label(RichText::new("⌨  KEYBOARD ON").size(11.5).strong().color(ACCENT));
-            ui.label(
-                RichText::new(format!(
-                    "A–' play from {} · Z/X octave · C/V velocity {}",
-                    crate::note_name(st.base_note()),
-                    (st.velocity * 127.0).round() as u32
-                ))
-                .size(11.5)
-                .color(DIM),
-            );
-        } else {
-            ui.label(
-                RichText::new("⌨  Click anywhere in the plugin to play it from your computer keyboard")
-                    .size(11.5)
-                    .color(DIM),
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let voices = shared.active_voices.load(Ordering::Relaxed);
-            ui.label(RichText::new(format!("VOICES {voices}/{}", crate::engine::MAX_VOICES)).monospace().size(11.0).color(if voices > 0 { ACCENT } else { FAINT }));
-            if shared.mts_connected.load(Ordering::Relaxed) {
-                ui.label(RichText::new("MTS-ESP").monospace().size(11.0).color(ACCENT));
-            }
-            ui.add_space(14.0);
-            mini(ui, setter, &params.bend_range, "PITCH BEND", ACCENT);
-            ui.add_space(14.0);
-            let retrig = params.retrigger.value();
-            let gesture =
-                params.gesture.value() && params.gesture_path.read().unwrap().points().is_some();
-            let start = match (retrig, gesture) {
-                (false, _) => "notes follow the playhead",
-                (true, true) => "notes follow the gesture",
-                (true, false) => "notes start at the orange marker",
-            };
-            ui.label(
-                RichText::new(start)
-                    .size(11.0)
-                    .color(FAINT),
-            );
-        });
-    });
 }
 
 // ---------------------------------------------------------------------------------------------
