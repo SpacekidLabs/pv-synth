@@ -1083,6 +1083,7 @@ dependencies = [
  "egui_glow",
  "keyboard-types",
  "log",
+ "objc",
  "open",
  "raw-window-handle 0.5.2",
  "thiserror 2.0.21",

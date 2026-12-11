@@ -42,6 +42,14 @@ open = "5.1"
 pollster = { version = "0.4", optional = true }
 thiserror = "2.0"
 
+# Local patch: macos_first_click.rs (objc is already in the lock through baseview).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
+
 # Local patch: windows_focus.rs (already in the lock through baseview).
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { version = "0.3", features = ["winuser", "windef"] }
+
+# objc 0.2's macros (macos_first_click.rs) test a `cargo-clippy` feature.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
