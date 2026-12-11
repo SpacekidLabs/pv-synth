@@ -216,6 +216,11 @@ pub struct PvParams {
     pub voice_mode: EnumParam<VoiceMode>,
     #[id = "glide"]
     pub glide: FloatParam,
+    /// Hidden, not automatable: the editor bumps it when something that isn't a knob changes
+    /// (a sample, sample B, the FFT size, a sound, the gesture), so the host marks the project
+    /// as changed and saves it (pv-synth#27).
+    #[id = "edits"]
+    pub edits: IntParam,
 }
 
 fn note_name(note: i32) -> String {
@@ -359,7 +364,11 @@ impl Default for PvParams {
 impl PvParams {
     pub(crate) fn from_defaults(d: ParamDefaults) -> Self {
         Self {
-            editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
+            // A new instance opens at the size the user last set; a saved one at its own.
+            editor_state: {
+                let (w, h) = editor::last_window_size();
+                EguiState::from_size(w, h)
+            },
             sample: Arc::new(RwLock::new(SampleSettings::default())),
             sample_b: Arc::new(RwLock::new(SampleSettings::default())),
             gesture_path: Arc::new(RwLock::new(gesture::Path::default())),
@@ -492,6 +501,9 @@ impl PvParams {
                 .with_string_to_value(formatters::s2v_f32_percentage()),
             morph_mode: EnumParam::new("Morph Mode", d.morph_mode),
             velocity_morph: bipolar_param("Velocity to Morph", d.velocity_morph),
+            edits: IntParam::new("Edits", 0, IntRange::Linear { min: 0, max: 1_000_000 })
+                .non_automatable()
+                .hide_in_generic_ui(),
             voice_mode: EnumParam::new("Voice Mode", d.voice_mode),
             glide: FloatParam::new(
                 "Glide",
@@ -551,6 +563,8 @@ pub struct Shared {
     pitch_b: AtomicF32,
     /// (audio, fft size, sample rate) of what's loaded, to skip redundant reloads.
     loaded_key: Mutex<Option<(EmbeddedAudio, usize, u32)>>,
+    /// Set by Init: the audio thread drops sample A.
+    clear_a: AtomicBool,
     loaded_key_b: Mutex<Option<(EmbeddedAudio, usize, u32)>>,
     /// Held while loading: the host and the user may both ask at once.
     load_lock: Mutex<()>,
@@ -624,6 +638,8 @@ pub enum Task {
     LoadFileB(PathBuf),
     /// Take sample B away.
     ClearB,
+    /// Init: no samples at all.
+    Clear,
 }
 
 /// Which sample a load is for.
@@ -706,6 +722,7 @@ impl Default for PvSynth {
                 pitch_a: AtomicF32::new(f32::NAN),
                 pitch_b: AtomicF32::new(f32::NAN),
                 loaded_key: Mutex::new(None),
+                clear_a: AtomicBool::new(false),
                 loaded_key_b: Mutex::new(None),
                 load_lock: Mutex::new(()),
                 to_audio: Mutex::new(to_audio),
@@ -944,6 +961,15 @@ impl Plugin for PvSynth {
                 *params.sample_b.write().unwrap() = SampleSettings::default();
                 clear_b(&shared);
             }
+            Task::Clear => {
+                let _busy = shared.load_lock.lock().unwrap();
+                *params.sample.write().unwrap() = SampleSettings::default();
+                *params.sample_b.write().unwrap() = SampleSettings::default();
+                clear_b(&shared);
+                *shared.loaded_key.lock().unwrap() = None;
+                *shared.info.lock().unwrap() = SampleInfo::default();
+                shared.clear_a.store(true, Ordering::Release);
+            }
         })
     }
 
@@ -993,6 +1019,14 @@ impl Plugin for PvSynth {
         static FIRST_BLOCK: AtomicBool = AtomicBool::new(true);
         if FIRST_BLOCK.swap(false, Ordering::Relaxed) {
             diag("process: first block");
+        }
+        // Init: drop sample A (before picking up any sample loaded after it).
+        if self.shared.clear_a.swap(false, Ordering::Acquire) {
+            if let Some(old) = self.engine.clear_analysis() {
+                if let Err(rtrb::PushError::Full(old)) = self.to_garbage.push(old) {
+                    std::mem::forget(old);
+                }
+            }
         }
         // Pick up a freshly analysed sample; send the old one away to be freed elsewhere.
         while let Ok(analysis) = self.from_loader.pop() {
@@ -1332,6 +1366,19 @@ mod tests {
         let other = PvSynth::default();
         other.params.deserialize_fields(&state);
         other
+    }
+
+    #[test]
+    fn init_clears_both_samples_and_the_saved_audio() {
+        let mut plugin = PvSynth::default();
+        let wav = TempWav::new("init", 1_000.0);
+        assert!(near(load(&mut plugin, Some(&wav.0)), 1_000.0));
+        (plugin.task_executor())(Task::Clear);
+        assert!(plugin.params.sample.read().unwrap().audio.is_none());
+        assert!(plugin.params.sample_b.read().unwrap().audio.is_none());
+        assert!(plugin.shared.clear_a.load(Ordering::Acquire));
+        // A reopened project has no sample either.
+        assert!(reopened(&plugin).params.sample.read().unwrap().audio.is_none());
     }
 
     #[test]

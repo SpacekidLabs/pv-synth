@@ -579,6 +579,16 @@ impl Engine {
 
     /// Swap in a new analysis. Returns the previous one so the caller can ship it off the audio
     /// thread for deallocation. Does not allocate.
+    /// Take the sample away (Init): every voice stops. Returns the old one to free elsewhere.
+    pub fn clear_analysis(&mut self) -> Option<Box<Analysis>> {
+        for v in &mut self.voices {
+            v.active = false;
+        }
+        self.tail_left = 0;
+        self.held_len = 0;
+        self.analysis.take()
+    }
+
     pub fn set_analysis(&mut self, analysis: Box<Analysis>) -> Option<Box<Analysis>> {
         self.size_idx = FFT_SIZES
             .iter()

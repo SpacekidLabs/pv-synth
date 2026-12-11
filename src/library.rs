@@ -74,8 +74,9 @@ impl Entry {
 
 impl Library {
     pub fn load() -> Self {
-        let mut sounds: Vec<Entry> = factory()
-            .into_iter()
+        // Init first: no sample, every control at its default.
+        let mut sounds: Vec<Entry> = std::iter::once(init_sound())
+            .chain(factory())
             .map(|sound| Entry { sound, file: None })
             .collect();
         sounds.extend(user_sounds());
@@ -90,12 +91,20 @@ impl Library {
     pub fn categories(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for e in &self.sounds {
-            if !out.contains(&e.sound.category) {
+            if !e.sound.category.is_empty() && !out.contains(&e.sound.category) {
                 out.push(e.sound.category.clone());
             }
         }
         out
     }
+}
+
+/// The name of the empty sound at the top of the list.
+pub const INIT: &str = "Init";
+
+/// Init: no sample, every control at its default, no gesture.
+pub fn init_sound() -> Sound {
+    serde_json::from_str(r#"{"name":"Init","category":""}"#).expect("Init is valid")
 }
 
 pub fn factory() -> Vec<Sound> {
@@ -180,7 +189,8 @@ pub fn apply(
         })?),
         None => None,
     };
-    if factory_file.is_none() && sound.audio.is_none() {
+    let init = sound.name == INIT && sound.sample.is_none() && sound.audio.is_none();
+    if factory_file.is_none() && sound.audio.is_none() && !init {
         return Err(format!("{} has no sample", sound.name));
     }
     let factory_b = match &sound.sample_b {
@@ -192,6 +202,9 @@ pub fn apply(
 
     let ctx = setter.raw_context;
     for (id, ptr, _) in params.param_map() {
+        if id == "edits" {
+            continue;
+        }
         // SAFETY: the pointers come from `params`, which outlives this call.
         unsafe {
             let normalized = match sound.params.get(&id) {
@@ -228,6 +241,10 @@ pub fn apply(
             sample.audio = sound.audio.clone();
         }
     }
+    if init {
+        load(Task::Clear);
+        return Ok(());
+    }
     match factory_file {
         Some(path) => load(Task::LoadFile(path)),
         None => load(Task::Load),
@@ -253,6 +270,7 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
     let values = params
         .param_map()
         .into_iter()
+        .filter(|(id, _, _)| id != "edits")
         // SAFETY: as in `apply`.
         .map(|(id, ptr, _)| (id, unsafe { ptr.unmodulated_plain_value() }))
         .collect();

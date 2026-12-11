@@ -40,6 +40,48 @@ pub fn zoom_for(window_width: u32) -> f32 {
 }
 
 /// The window size for a wanted width, in the editor's shape and within the limits.
+/// Bump the hidden Edits parameter so the host knows the project changed (pv-synth#27).
+fn mark_edited(setter: &ParamSetter, params: &PvParams) {
+    let next = (params.edits.value() + 1) % 1_000_000;
+    setter.begin_set_parameter(&params.edits);
+    setter.set_parameter(&params.edits, next);
+    setter.end_set_parameter(&params.edits);
+}
+
+/// `…/SpaceKidLabs/PV Synth/window.txt`: the size last set by the user, as "w h".
+fn window_size_file() -> Option<std::path::PathBuf> {
+    crate::library::user_dir().and_then(|d| d.parent().map(|p| p.join("window.txt")))
+}
+
+/// The size a new instance opens at: the one last set, else the default.
+pub fn last_window_size() -> (u32, u32) {
+    window_size_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| {
+            let mut it = t.split_whitespace().filter_map(|n| n.parse::<f32>().ok());
+            Some(window_size_for(it.next()?))
+        })
+        .unwrap_or((WIDTH, HEIGHT))
+}
+
+/// Write the window size when it changes (not every frame).
+fn remember_window_size(size: (u32, u32), saved: &mut Option<(u32, u32)>) {
+    if saved.is_none() {
+        // The size the editor opened at is not a choice the user just made.
+        *saved = Some(size);
+        return;
+    }
+    if *saved != Some(size) {
+        *saved = Some(size);
+        if let Some(f) = window_size_file() {
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(f, format!("{} {}", size.0, size.1));
+        }
+    }
+}
+
 pub fn window_size_for(width: f32) -> (u32, u32) {
     let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
     (width.round() as u32, (width * HEIGHT as f32 / WIDTH as f32).round() as u32)
@@ -155,6 +197,8 @@ pub struct EditorState {
     recording: Vec<(f64, f32)>,
     library: Library,
     browser: Browser,
+    /// The window size last written to window.txt.
+    saved_size: Option<(u32, u32)>,
 }
 
 /// The sound browser's state.
@@ -177,6 +221,7 @@ pub fn create(
     executor: AsyncExecutor<PvSynth>,
 ) -> Option<Box<dyn Editor>> {
     let state = EditorState {
+        saved_size: None,
         mouse_note: None,
         recording: Vec::new(),
         library: Library::load(),
@@ -201,7 +246,13 @@ pub fn create(
             if (ctx.zoom_factor() - zoom).abs() > f32::EPSILON {
                 ctx.set_zoom_factor(zoom);
             }
-            draw(ctx, setter, &params, &shared, &|task| executor.execute_background(task), st);
+            // Every task from the editor changes what the project holds: tell the host.
+            let load = |task| {
+                executor.execute_background(task);
+                mark_edited(setter, &params);
+            };
+            draw(ctx, setter, &params, &shared, &load, st);
+            remember_window_size(window.size(), &mut st.saved_size);
             resize_corner(ctx, &window);
             // "Update available" banner (website#110).
             update.show(
@@ -375,7 +426,22 @@ fn header(
         {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, H), Sense::hover());
             let painter = ui.painter();
-            let title = painter.text(rect.left_center(), Align2::LEFT_CENTER, "PV SYNTH", FontId::monospace(19.0), TEXT);
+            // The logo: PV lit in amber on a black screen chip, then SYNTH in ink.
+            let font = FontId::monospace(19.0);
+            let pv = painter.layout_no_wrap("PV".into(), font.clone(), AMBER);
+            let chip = Rect::from_min_size(
+                Pos2::new(rect.left(), rect.center().y - 13.0),
+                Vec2::new(pv.size().x + 12.0, 26.0),
+            );
+            painter.rect_filled(chip, 4.0, SCREEN);
+            painter.galley(Pos2::new(chip.left() + 6.0, chip.center().y - pv.size().y / 2.0 + 0.5), pv, AMBER);
+            let title = painter.text(
+                Pos2::new(chip.right() + 8.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                "SYNTH",
+                font,
+                TEXT,
+            );
             // As in ALIAS: a hairline, then the SpaceKidLabs logo in ink.
             let rule_x = title.right() + 10.0;
             painter.line_segment(
@@ -838,6 +904,7 @@ fn waveform(
         if let Some(r) = gesture::record(&drag) {
             shared.publish_path(&r.path);
             *params.gesture_path.write().unwrap() = r.path;
+            mark_edited(setter, params);
             // The path fills the loop region.
             set(setter, &params.loop_start, r.low);
             set(setter, &params.loop_end, r.high);

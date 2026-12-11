@@ -61,7 +61,9 @@ The AU hasn't been tried in Logic Pro or GarageBand yet, and the CLAP not in a C
 2. **Play notes.** MIDI notes start voices, transposed relative to **Root**. (The Mode parameter, set from your DAW, switches to **Drone**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.)
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
 
-Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours.
+Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours. **Init**, at the top, clears everything: no sample, every control at its default.
+
+The window can be resized from its bottom-right corner. A new PV Synth opens at the size you last set; a saved project opens at its own.
 
 ### Morph
 
