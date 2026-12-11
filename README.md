@@ -90,7 +90,7 @@ You can also click or glide across the on-screen piano. Clicking lower on a key 
 
 ### Controls
 
-Every control is a host-automatable parameter. Knobs: drag up or down, hold **Shift** for fine control, scroll to nudge, double-click to reset.
+Every control is a host-automatable parameter. Knobs: drag up or down, hold **Shift** for fine control, scroll to nudge, double-click to reset. A knob shows its value while you hover or turn it.
 
 | Section | Control | What it does |
 |---|---|---|
@@ -106,7 +106,7 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | | Root | The note that plays the sample at its original pitch |
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
 | | Formant | Moves the spectral envelope up or down, for notes, drone and freeze. At 0 it stays where the sample has it |
-| | Fine | Fine tuning in cents, for notes and the drone. When a sample has a clear pitch, a suggestion appears next to it: click to set Root and Fine |
+| | Fine | Fine tuning in cents (±100), for notes and the drone. Hold **Shift** while turning Root (or Pitch in Drone mode) to change it; the knob then shows the cents |
 | | Gain | Output level |
 | **Unison** | 1–4 | Copies each note plays. 1 = off. Taken when a note starts |
 | | Detune | Cents between the outermost copies and the note, 0–50 |

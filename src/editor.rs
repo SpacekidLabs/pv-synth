@@ -289,7 +289,7 @@ fn draw(
                     sample_b(ui, setter, params, shared, load);
                 });
             ui.add_space(8.0);
-            controls(ui, setter, params, shared);
+            controls(ui, setter, params);
             ui.add_space(8.0);
             piano(ui, params, shared, st);
         });
@@ -300,7 +300,7 @@ fn draw(
 }
 
 /// One grey panel with every knob, sections side by side with a line between them.
-fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
     egui::Frame::new()
         .fill(PANEL)
         .corner_radius(CornerRadius::same(6))
@@ -326,17 +326,13 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                     knob(ui, setter, &params.incoherence, "SMEAR", CAP_PHASE, false);
                 });
                 divider(ui);
-                let tuning = |ui: &mut egui::Ui| {
-                    mini(ui, setter, &params.fine, "FINE", ACCENT);
-                    root_suggestion(ui, setter, params, shared);
-                };
-                section(ui, "VOICE", tuning, |ui| {
+                section(ui, "VOICE", |_| {}, |ui| {
                     knob(ui, setter, &params.attack, "ATTACK", CAP_VOICE, false);
                     knob(ui, setter, &params.release, "RELEASE", CAP_VOICE, false);
                     if params.mode.value() == PlayMode::Drone {
-                        knob(ui, setter, &params.drone_pitch, "PITCH", CAP_VOICE, true);
+                        pitch_knob(ui, setter, &params.drone_pitch, &params.fine, "PITCH", CAP_VOICE, true);
                     } else {
-                        knob(ui, setter, &params.root_note, "ROOT", CAP_VOICE, false);
+                        pitch_knob(ui, setter, &params.root_note, &params.fine, "ROOT", CAP_VOICE, false);
                     }
                     knob(ui, setter, &params.formant, "FORMANT", CAP_VOICE, true);
                     knob(ui, setter, &params.gain, "GAIN", CAP_VOICE, false);
@@ -946,11 +942,71 @@ fn knob<P: Param>(
     bipolar: bool,
 ) {
     let (rect, response) = ui.allocate_exact_size(KNOB_SIZE, Sense::click_and_drag());
-    turn(ui, setter, param, &response);
+    turn(ui, setter, param, &response, None);
+    let shown = param.modulated_normalized_value();
+    let value = param.normalized_value_to_string(shown, true);
+    paint_knob(ui, rect, &response, shown, label, &value, color, bipolar);
+    knob_hint(response, param);
+}
 
+/// A pitch knob (Root, or Pitch in Drone mode): Shift-drag, Shift-scroll and Shift-double-click
+/// work on Fine instead, in cents.
+fn pitch_knob<P: Param>(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter,
+    param: &P,
+    fine: &FloatParam,
+    label: &str,
+    color: Color32,
+    bipolar: bool,
+) {
+    let (rect, response) = ui.allocate_exact_size(KNOB_SIZE, Sense::click_and_drag());
+    // Which one a drag moves is settled where it begins.
+    let held = response.id.with("fine");
+    if response.drag_started() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        ui.data_mut(|d| d.insert_temp(held, shift));
+    }
+    let on_fine = if response.dragged() || response.drag_stopped() {
+        ui.data(|d| d.get_temp::<bool>(held)).unwrap_or(false)
+    } else {
+        ui.input(|i| i.modifiers.shift)
+    };
+    if on_fine {
+        // About a cent per point, Shift or not.
+        turn(ui, setter, fine, &response, Some(0.005));
+    } else {
+        turn(ui, setter, param, &response, None);
+    }
+    let shown = param.modulated_normalized_value();
+    let cents = fine.value();
+    let value = if on_fine && (response.hovered() || response.dragged()) {
+        format!("{cents:+.0} ct")
+    } else if cents.abs() >= 0.5 {
+        format!("{} {cents:+.0}", param.normalized_value_to_string(shown, true))
+    } else {
+        param.normalized_value_to_string(shown, true)
+    };
+    paint_knob(ui, rect, &response, shown, label, &value, color, bipolar);
+    response.on_hover_text_at_pointer(format!(
+        "{}\nDrag ↕ · Scroll · Double-click = reset\nWith Shift: Fine tune, ±100 cents",
+        param.name()
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_knob(
+    ui: &egui::Ui,
+    rect: Rect,
+    response: &egui::Response,
+    shown: f32,
+    label: &str,
+    value: &str,
+    color: Color32,
+    bipolar: bool,
+) {
     let painter = ui.painter();
     let center = Pos2::new(rect.center().x, rect.top() + 28.0);
-    let shown = param.modulated_normalized_value();
     let angle = |t: f32| ARC_START + ARC_SWEEP * t;
     let arc = |from: f32, to: f32, r: f32| -> Vec<Pos2> {
         let (a, b) = if from <= to { (from, to) } else { (to, from) };
@@ -991,13 +1047,11 @@ fn knob<P: Param>(
         painter.text(
             Pos2::new(rect.center().x, rect.top() + 73.0),
             Align2::CENTER_CENTER,
-            param.normalized_value_to_string(shown, true),
+            value,
             FontId::monospace(10.5),
             TEXT,
         );
     }
-
-    knob_hint(response, param);
 }
 
 /// A parameter as a short line of text, turned like a knob.
@@ -1026,7 +1080,7 @@ fn mini_in<P: Param>(
     let value_w = width("0", &value_font) * widest[0].max(widest[1]).max(value.chars().count()) as f32;
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(label_w + value_w, 12.0), Sense::click_and_drag());
-    turn(ui, setter, param, &response);
+    turn(ui, setter, param, &response, None);
     let active = response.hovered() || response.dragged();
     let painter = ui.painter();
     painter.text(rect.left_center(), Align2::LEFT_CENTER, label, label_font, if active { text } else { dim });
@@ -1041,7 +1095,7 @@ fn mini_in<P: Param>(
 }
 
 /// Drag up/down (Shift = fine), scroll, double-click = reset.
-fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egui::Response) {
+fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egui::Response, speed: Option<f32>) {
     let id = response.id;
     let current = param.unmodulated_normalized_value();
 
@@ -1052,7 +1106,7 @@ fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egu
     if response.dragged() {
         let fine = ui.input(|i| i.modifiers.shift);
         let delta = response.drag_delta();
-        let speed = if fine { 0.0008 } else { 0.005 };
+        let speed = speed.unwrap_or(if fine { 0.0008 } else { 0.005 });
         // Accumulate privately so stepped (integer) params still move smoothly under the mouse.
         let v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(current);
         let v = (v + (delta.x - delta.y) * speed).clamp(0.0, 1.0);
@@ -1082,31 +1136,6 @@ fn knob_hint<P: Param>(response: egui::Response, param: &P) {
         "{}\nDrag ↕ · Shift = fine · Scroll · Double-click = reset",
         param.name()
     ));
-}
-
-/// Offers the note the sample seems to have, until Root and Fine are set to it.
-fn root_suggestion(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
-    let Some(pitch) = shared.info.lock().unwrap().pitch else {
-        return;
-    };
-    let root = pitch.round();
-    // A sharp sample has to be tuned down.
-    let fine = ((root - pitch) * 1000.0).round() / 10.0;
-    if params.root_note.value() == root as i32 && (params.fine.value() - fine).abs() < 1.0 {
-        return;
-    }
-    let text = RichText::new(format!("Sounds like {} — use", crate::pitch_name(pitch)))
-        .size(10.5)
-        .color(WARM);
-    let clicked = ui
-        .add(egui::Label::new(text).sense(Sense::click()))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text_at_pointer("Set Root and Fine so that keys play in tune")
-        .clicked();
-    if clicked {
-        set(setter, &params.root_note, root as i32);
-        set(setter, &params.fine, fine);
-    }
 }
 
 /// Steps through the loop modes.

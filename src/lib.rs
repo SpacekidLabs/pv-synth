@@ -188,7 +188,8 @@ fn note_name(note: i32) -> String {
     format!("{}{}", NAMES[note.rem_euclid(12) as usize], note.div_euclid(12) - 1)
 }
 
-/// Name of a note that needn't be a whole semitone, like "D#4 +20 ct".
+/// Name of a note that needn't be a whole semitone, like "D#4 +20 ct" (for the factory tools).
+#[cfg(test)]
 fn pitch_name(semitones: f32) -> String {
     let note = semitones.round();
     let cents = ((semitones - note) * 100.0).round() as i32;

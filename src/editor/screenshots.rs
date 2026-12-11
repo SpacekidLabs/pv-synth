@@ -361,26 +361,6 @@ fn a_drag_while_armed_becomes_the_gesture() {
     assert!(sets.iter().any(|s| s.0 == params.position.as_ptr()));
 }
 
-#[test]
-fn clicking_the_suggestion_sets_root_and_fine() {
-    let plugin = loaded_plugin();
-    plugin.shared.info.lock().unwrap().pitch = Some(57.12);
-    let on_it = Pos2::new(600.0, 351.0);
-    let params = PvParams::default();
-    let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
-    let root = params.root_note.preview_normalized(57);
-    let fine = params.fine.preview_normalized(-12.0);
-    assert!(sets == [(params.root_note.as_ptr(), root), (params.fine.as_ptr(), fine)], "{sets:?}");
-
-    // Nothing to click once they're set.
-    let params = PvParams::from_defaults(ParamDefaults {
-        root_note: 57,
-        fine_cents: -12.0,
-        ..Default::default()
-    });
-    assert!(drag(&params, &plugin.shared, &mut new_state(), &[on_it]).is_empty());
-}
-
 struct Canvas {
     w: usize,
     h: usize,
