@@ -986,13 +986,16 @@ fn knob<P: Param>(
         FontId::proportional(10.0),
         if active { TEXT } else { DIM },
     );
-    painter.text(
-        Pos2::new(rect.center().x, rect.top() + 73.0),
-        Align2::CENTER_CENTER,
-        param.normalized_value_to_string(shown, true),
-        FontId::monospace(10.5),
-        TEXT,
-    );
+    // The value only while the knob is hovered or turned.
+    if active {
+        painter.text(
+            Pos2::new(rect.center().x, rect.top() + 73.0),
+            Align2::CENTER_CENTER,
+            param.normalized_value_to_string(shown, true),
+            FontId::monospace(10.5),
+            TEXT,
+        );
+    }
 
     knob_hint(response, param);
 }
