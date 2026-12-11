@@ -426,22 +426,7 @@ fn header(
         {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, H), Sense::hover());
             let painter = ui.painter();
-            // The logo: PV lit in amber on a black screen chip, then SYNTH in ink.
-            let font = FontId::monospace(19.0);
-            let pv = painter.layout_no_wrap("PV".into(), font.clone(), AMBER);
-            let chip = Rect::from_min_size(
-                Pos2::new(rect.left(), rect.center().y - 13.0),
-                Vec2::new(pv.size().x + 12.0, 26.0),
-            );
-            painter.rect_filled(chip, 4.0, SCREEN);
-            painter.galley(Pos2::new(chip.left() + 6.0, chip.center().y - pv.size().y / 2.0 + 0.5), pv, AMBER);
-            let title = painter.text(
-                Pos2::new(chip.right() + 8.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                "SYNTH",
-                font,
-                TEXT,
-            );
+            let title = painter.text(rect.left_center(), Align2::LEFT_CENTER, "PV SYNTH", FontId::monospace(19.0), TEXT);
             // As in ALIAS: a hairline, then the SpaceKidLabs logo in ink.
             let rule_x = title.right() + 10.0;
             painter.line_segment(

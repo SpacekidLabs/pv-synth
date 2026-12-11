@@ -55,7 +55,7 @@ const CEILING: f32 = 0.966;
 
 /// Safety limiter on the output: never over the ceiling. It turns down at once (both channels
 /// together) and comes back slowly. `gain` is its state, 1 = not limiting.
-fn limit(gain: &mut f32, l: f32, r: f32, release: f32) -> (f32, f32) {
+pub(crate) fn limit(gain: &mut f32, l: f32, r: f32, release: f32) -> (f32, f32) {
     let peak = l.abs().max(r.abs());
     if peak * *gain > CEILING {
         *gain = CEILING / peak;

@@ -376,6 +376,98 @@ mod factory_tools {
         (channels, analysis)
     }
 
+    /// Play a note list through a factory sound (showcase music ear tests).
+    /// PVSYNTH_SONG = text file of "on off note velocity" lines (seconds), PVSYNTH_SONG_SOUND =
+    /// sound name, PVSYNTH_SONG_OUT = wav. PVSYNTH_SONG_ENV = "attack_ms release_ms" (optional).
+    #[test]
+    #[ignore = "a tool for showcase ear tests"]
+    fn render_song() {
+        let (Ok(song), Ok(name), Ok(out)) = (
+            std::env::var("PVSYNTH_SONG"),
+            std::env::var("PVSYNTH_SONG_SOUND"),
+            std::env::var("PVSYNTH_SONG_OUT"),
+        ) else {
+            return;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds");
+        let params = PvParams::default();
+        let sound = factory().into_iter().find(|s| s.name == name).expect("no such sound");
+        let (_, analysis) = load(&dir.join(sound.sample.as_ref().unwrap()), sound.fft_size);
+        let mut engine = Engine::new();
+        engine.set_analysis(Box::new(analysis));
+        let p = |id: &str| plain(&sound, &params, id);
+        let loop_mode = [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot][p("loop_mode") as usize];
+        let hop = HopParams {
+            speed: p("speed"),
+            freeze: p("freeze") > 0.5,
+            transient_preserve: p("transient"),
+            noise_threshold: p("noise"),
+            incoherence: p("incoherence"),
+            drone_pitch: p("drone_pitch"),
+            fine: p("fine"),
+            formant: p("formant"),
+            gesture: false,
+            gesture_rate: 0.0,
+            spread: p("spread"),
+            unison: p("unison") as usize,
+            detune: p("detune"),
+            width: p("width"),
+            morph: 0.0,
+            morph_colour: false,
+            velocity_morph: 0.0,
+            morph_shift: 0.0,
+            loop_start: p("loop_start"),
+            loop_end: p("loop_end"),
+            loop_mode,
+            velocity_start: p("vel_start"),
+            velocity_smear: p("vel_smear"),
+            velocity_bright: p("vel_bright"),
+        };
+        let (attack, release) = std::env::var("PVSYNTH_SONG_ENV")
+            .ok()
+            .and_then(|t| {
+                let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                (v.len() == 2).then(|| (v[0], v[1]))
+            })
+            .unwrap_or((p("attack"), p("release")));
+        let env = EnvParams::from_ms(attack, release, RATE);
+        let gain = p("gain");
+        let root = p("root");
+        let start = (p("retrigger") > 0.5).then(|| p("position"));
+        // Events sorted by time: (seconds, on, note, velocity).
+        let mut events: Vec<(f32, bool, u8, f32)> = Vec::new();
+        for line in std::fs::read_to_string(song).unwrap().lines() {
+            let v: Vec<f32> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 4 {
+                events.push((v[0], true, v[2] as u8, v[3]));
+                events.push((v[1], false, v[2] as u8, 0.0));
+            }
+        }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let end = events.last().map_or(0.0, |e| e.0) + release / 1000.0 + 1.0;
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let mut next = 0;
+        let mut limit_gain = 1.0f32;
+        let lim_release = 1.0 - (-1.0 / (0.05 * RATE)).exp();
+        for i in 0..(end * RATE) as usize {
+            let t = i as f32 / RATE;
+            while next < events.len() && events[next].0 <= t {
+                let (_, on, note, vel) = events[next];
+                if on {
+                    engine.note_on(note, 0, None, vel, 2f32.powf((note as f32 - root) / 12.0), start, &hop);
+                } else {
+                    engine.note_off(note, 0, None);
+                }
+                next += 1;
+            }
+            let [l, r] = engine.next_frame(&hop, &env);
+            let (l, r) = crate::limit(&mut limit_gain, l * gain, r * gain, lim_release);
+            left.push(l);
+            right.push(r);
+        }
+        write_wav(Path::new(&out), &left, &right);
+    }
+
     #[test]
     #[ignore = "a tool for making factory sounds"]
     fn factory_tools() {
