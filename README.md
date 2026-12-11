@@ -86,7 +86,7 @@ The gesture fills the loop region, so moving the region moves the gesture. Loop 
 
 PV Synth has no computer-keyboard mode of its own: every key goes to your DAW, so use the DAW's (for example Ableton's computer MIDI keyboard).
 
-You can also click or glide across the on-screen piano. Clicking lower on a key plays louder, and the velocity amounts work for both.
+You can also click or glide across the on-screen piano. Clicking lower on a key plays louder.
 
 ### Controls
 
