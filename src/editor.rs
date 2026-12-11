@@ -313,11 +313,6 @@ fn controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
                 section(ui, "TIME", spread, |ui| {
                     knob(ui, setter, &params.position, "POSITION", CAP_TIME, false);
                     knob(ui, setter, &params.speed, "SPEED", CAP_TIME, true);
-                    ui.vertical(|ui| {
-                        ui.add_space(10.0);
-                        toggle(ui, setter, &params.freeze, "❄ FREEZE", ICE);
-                        loop_mode_button(ui, setter, &params.loop_mode);
-                    });
                 });
                 divider(ui);
                 section(ui, "PHASE", |_| {}, |ui| {
@@ -514,7 +509,7 @@ fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, 
             set(setter, &params.gesture_sync, !synced);
         }
         let on = params.gesture.value();
-        if small_button(ui, "PLAY GESTURE", on, VIOLET)
+        if screen_button(ui, "PLAY GESTURE", on)
             .on_hover_text_at_pointer("Notes and the drone move through the sample along the recorded gesture")
             .clicked()
         {
@@ -522,7 +517,7 @@ fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, 
         }
     }
     let armed = shared.gesture_armed.load(Ordering::Relaxed);
-    if small_button(ui, "⏺ REC GESTURE", armed, WARM)
+    if screen_button(ui, "⏺ REC GESTURE", armed)
         .on_hover_text_at_pointer("Record how the playhead moves:\nclick here, then drag across the waveform and let go")
         .clicked()
     {
@@ -530,36 +525,43 @@ fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, 
     }
 }
 
-fn small_button(ui: &mut egui::Ui, label: &str, on: bool, color: Color32) -> egui::Response {
-    let text = RichText::new(label)
-        .size(11.0)
-        .strong()
-        .color(if on { PANEL } else { TEXT });
-    ui.add(
-        egui::Button::new(text)
-            .fill(if on { color } else { PANEL })
-            .stroke(Stroke::new(LINE, EDGE))
-            .corner_radius(CornerRadius::same(3)),
-    )
+/// The one button style: on the black screen, mono caps, a thin outline; amber when on.
+fn screen_button(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    screen_button_shaped(ui, label, on, CornerRadius::same(4))
 }
 
-/// A row of mutually exclusive pill buttons. Returns the clicked index.
-fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize, enabled: bool, on_fill: Color32) -> Option<usize> {
+const BUTTON_FILL: Color32 = Color32::from_rgb(30, 34, 41);
+const BUTTON_EDGE: Color32 = Color32::from_rgb(64, 72, 86);
+
+fn screen_button_shaped(ui: &mut egui::Ui, label: &str, on: bool, corners: CornerRadius) -> egui::Response {
+    let text = RichText::new(label).monospace().size(10.5).color(if on { SCREEN } else { SCREEN_TEXT });
+    let response = ui.add(
+        egui::Button::new(text)
+            .fill(if on { AMBER } else { BUTTON_FILL })
+            .stroke(Stroke::new(1.0, if on { AMBER } else { BUTTON_EDGE }))
+            .corner_radius(corners)
+            .min_size(Vec2::new(0.0, 22.0)),
+    );
+    if response.hovered() && !on {
+        ui.painter().rect_stroke(response.rect, corners, Stroke::new(1.0, SCREEN_DIM), StrokeKind::Inside);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Joined screen buttons, one of them on. Returns the clicked index.
+fn screen_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
     let mut clicked = None;
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let last = labels.len() - 1;
         for (i, label) in labels.iter().enumerate() {
-            let on = i == selected;
-            let text = RichText::new(*label)
-                .size(11.0)
-                .strong()
-                .color(if on { PANEL } else { TEXT });
-            let button = egui::Button::new(text)
-                .fill(if on { on_fill } else { PANEL })
-                .stroke(Stroke::new(LINE, EDGE))
-                .corner_radius(CornerRadius::same(3))
-                .min_size(Vec2::new(0.0, 24.0));
-            if ui.add_enabled(enabled, button).clicked() {
+            let corners = CornerRadius {
+                nw: if i == 0 { 4 } else { 0 },
+                sw: if i == 0 { 4 } else { 0 },
+                ne: if i == last { 4 } else { 0 },
+                se: if i == last { 4 } else { 0 },
+            };
+            if screen_button_shaped(ui, label, i == selected, corners).clicked() {
                 clicked = Some(i);
             }
         }
@@ -1136,16 +1138,7 @@ fn loop_mode_button(ui: &mut egui::Ui, setter: &ParamSetter, param: &EnumParam<L
         LoopMode::PingPong => ("PING-PONG", LoopMode::OneShot),
         LoopMode::OneShot => ("ONE-SHOT", LoopMode::Loop),
     };
-    let button = egui::Button::new(RichText::new(label).size(12.0).strong().color(TEXT))
-        .fill(PANEL)
-        .stroke(Stroke::new(LINE, EDGE))
-        .corner_radius(CornerRadius::same(3))
-        .min_size(Vec2::new(90.0, 26.0));
-    if ui
-        .add(button)
-        .on_hover_text_at_pointer("Loop Mode\nClick for the next one")
-        .clicked()
-    {
+    if screen_button(ui, label, false).on_hover_text_at_pointer("Loop Mode\nClick for the next one").clicked() {
         set(setter, param, next);
     }
 }
@@ -1182,12 +1175,27 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let frozen = params.freeze.value();
+            if screen_button(ui, "❄ FREEZE", frozen).on_hover_text_at_pointer("Stop the playhead; the sound keeps going").clicked() {
+                set(setter, &params.freeze, !frozen);
+            }
+            loop_mode_button(ui, setter, &params.loop_mode);
+            // Sample A (sample B comes by dropping a file on this line).
+            if screen_button(ui, "LOAD SAMPLE…", false).clicked() && !loading {
+                open_dialog(ui.ctx(), false);
+            }
+            if loading {
+                ui.spinner();
+            }
+            let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(sep, 0.0, SCREEN_LINE);
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(RichText::new("B").size(13.0).strong().color(LILAC));
             let info = shared.info_b.lock().unwrap();
             let has_b = !info.overview.is_empty();
             // B's waveform, with where it's read (it follows A's playhead by relative position).
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(300.0, 22.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 22.0), Sense::hover());
             let painter = ui.painter_at(rect);
             if has_b {
                 let n = info.overview.len() as f32;
@@ -1207,8 +1215,8 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 painter.text(
                     rect.left_center(),
                     Align2::LEFT_CENTER,
-                    "Morph: drop a second sample here",
-                    FontId::proportional(11.5),
+                    "Drop a second sample here to morph",
+                    FontId::proportional(11.0),
                     SCREEN_FAINT,
                 );
             }
@@ -1228,8 +1236,8 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 mini_in(ui, setter, &params.velocity_morph, "VEL", LILAC, (SCREEN_DIM, SCREEN_TEXT));
                 let colour = params.morph_mode.value() == crate::MorphMode::Colour;
                 ui.scope(|ui| {
-                    ui.spacing_mut().button_padding.x = 7.0;
-                    let picked = ui.horizontal(|ui| segmented(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }, true, VIOLET));
+                    // Right to left: COLOUR is added first so it ends up on the right.
+                    let picked = ui.horizontal(|ui| screen_choice(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }));
                     picked.response.on_hover_text_at_pointer(
                         "Blend: both samples' partials, under formants that glide\nColour: A's partials, coloured by B's formants",
                     );
@@ -1237,26 +1245,11 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                         set(setter, &params.morph_mode, if i == 0 { crate::MorphMode::Colour } else { crate::MorphMode::Blend });
                     }
                 });
-                ui.add_space(6.0);
-                if shared.has_sample_b() {
-                    let clear = egui::Button::new(RichText::new("Remove B").size(11.0).color(TEXT))
-                        .fill(PANEL)
-                        .stroke(Stroke::new(LINE, EDGE))
-                        .corner_radius(CornerRadius::same(3));
-                    if ui.add_enabled(!loading, clear).on_hover_text_at_pointer("Take sample B away").clicked() {
-                        load(Task::ClearB);
-                    }
-                }
-                // Sample A (sample B comes by dropping a file on this line).
-                let button = egui::Button::new(RichText::new("Load sample…").size(11.0).color(TEXT))
-                    .fill(PANEL)
-                    .stroke(Stroke::new(LINE, EDGE))
-                    .corner_radius(CornerRadius::same(3));
-                if ui.add_enabled(!loading, button).clicked() {
-                    open_dialog(ui.ctx(), false);
-                }
-                if loading {
-                    ui.spinner();
+                if shared.has_sample_b()
+                    && !loading
+                    && screen_button(ui, "REMOVE B", false).on_hover_text_at_pointer("Take sample B away").clicked()
+                {
+                    load(Task::ClearB);
                 }
             });
         });
@@ -1272,22 +1265,6 @@ fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.begin_set_parameter(param);
     setter.set_parameter(param, value);
     setter.end_set_parameter(param);
-}
-
-fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &str, color: Color32) {
-    let on = param.value();
-    let text = RichText::new(label)
-        .size(12.0)
-        .strong()
-        .color(if on { PANEL } else { TEXT });
-    let button = egui::Button::new(text)
-        .fill(if on { color } else { PANEL })
-        .stroke(Stroke::new(LINE, EDGE))
-        .corner_radius(CornerRadius::same(3))
-        .min_size(Vec2::new(90.0, 26.0));
-    if ui.add(button).clicked() {
-        set(setter, param, !on);
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1599,7 +1576,7 @@ fn browser_contents(
                 .filter(|e| cat.as_ref().is_none_or(|c| &e.sound.category == c))
                 .count();
             let label = format!("{} {count}", cat.as_deref().unwrap_or("All"));
-            if small_button(ui, &label, on, ACCENT).clicked() {
+            if screen_button(ui, &label, on).clicked() {
                 st.browser.category = cat;
             }
         }
@@ -1687,7 +1664,7 @@ fn browser_contents(
                 edit.request_focus();
             }
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let save = ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Save")).clicked() || enter;
+            let save = (!name.trim().is_empty() && screen_button(ui, "SAVE", false).clicked()) || enter;
             let cancel = ui.button("Cancel").clicked();
             if save && !name.trim().is_empty() {
                 let name = name.trim().to_string();
@@ -1707,10 +1684,8 @@ fn browser_contents(
                 st.browser.saving = None;
             }
         } else {
-            let save = ui
-                .add_enabled(has_sample, egui::Button::new("Save current sound…"))
-                .on_disabled_hover_text("Load a sample first");
-            if save.clicked() {
+            let save = ui.add_enabled_ui(has_sample, |ui| screen_button(ui, "SAVE CURRENT SOUND…", false)).inner;
+            if save.on_disabled_hover_text("Load a sample first").clicked() {
                 st.browser.saving = Some(String::new());
                 st.browser.message = None;
             }
