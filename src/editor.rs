@@ -218,6 +218,14 @@ pub fn create(
 }
 
 fn apply_style(ctx: &egui::Context) {
+    // Space Mono, for the SpaceKidLabs logo only (assets/fonts, OFL 1.1).
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "logo".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/space-mono-latin-400-normal.ttf"))),
+    );
+    fonts.families.insert(egui::FontFamily::Name("logo".into()), vec!["logo".into()]);
+    ctx.set_fonts(fonts);
     let mut visuals = egui::Visuals::light();
     visuals.panel_fill = BG;
     visuals.window_fill = PANEL;
@@ -364,108 +372,164 @@ fn header(
     st: &mut EditorState,
 ) {
     let loading = shared.loading.load(Ordering::Acquire);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("PV SYNTH").monospace().size(19.0).strong().color(TEXT));
-        ui.label(RichText::new("SPACEKID LABS").monospace().size(9.0).color(FAINT));
-        ui.add_space(8.0);
-        sound_picker(ui, setter, params, shared, load, st, loading);
-        ui.add_space(4.0);
-        let load_button = ui.add_enabled(
-            !loading,
-            egui::Button::new(RichText::new("Load sample…").color(TEXT))
-                .min_size(Vec2::new(0.0, 26.0)),
-        );
-        if load_button.clicked() {
-            open_dialog(ui.ctx(), false);
-        }
-        if let Some((path, for_b)) = PICKED.lock().unwrap().take() {
-            load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) });
-        }
-        if loading {
-            ui.spinner();
-        }
+    if let Some((path, for_b)) = PICKED.lock().unwrap().take() {
+        load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) });
+    }
+    const LEFT: f32 = 250.0;
+    const RIGHT: f32 = 114.0;
+    const H: f32 = 68.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        // Title and logo, then Load and the gesture buttons.
+        ui.allocate_ui_with_layout(Vec2::new(LEFT, H), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(LEFT);
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(LEFT, 26.0), Sense::hover());
+            let painter = ui.painter();
+            let title = painter.text(rect.left_center(), Align2::LEFT_CENTER, "PV SYNTH", FontId::monospace(19.0), TEXT);
+            // As in ALIAS: a hairline, then the SpaceKidLabs logo in ink.
+            let rule_x = title.right() + 10.0;
+            painter.line_segment(
+                [Pos2::new(rule_x, rect.center().y - 11.0), Pos2::new(rule_x, rect.center().y + 11.0)],
+                Stroke::new(1.0, FAINT),
+            );
+            spacekidlabs(ui, Pos2::new(rule_x + 8.0, rect.center().y), 0.36, TEXT);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let load_button =
+                    egui::Button::new(RichText::new("Load…").size(12.0).color(TEXT)).min_size(Vec2::new(0.0, 26.0));
+                if ui.add_enabled(!loading, load_button).clicked() {
+                    open_dialog(ui.ctx(), false);
+                }
+                gesture_buttons(ui, setter, params, shared);
+                if loading {
+                    ui.spinner();
+                }
+            });
+        });
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // The screen: the sound, then how notes play it.
+        let screen_w = ui.available_width() - RIGHT - 12.0;
+        egui::Frame::new()
+            .fill(SCREEN)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(screen_w - 16.0);
+                    ui.set_height(H - 12.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let info = shared.info.lock().unwrap();
+                        let (text, error) = if info.error {
+                            (info.status.clone(), true)
+                        } else if info.duration_secs > 0.0 {
+                            let root = crate::note_name(params.root_note.value());
+                            (format!("{:.1} s · {root}", info.duration_secs), false)
+                        } else {
+                            (String::new(), false)
+                        };
+                        drop(info);
+                        let font = FontId::monospace(10.0);
+                        let w = ui
+                            .fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), SCREEN_DIM).size().x)
+                            .min(220.0);
+                        let picker_w = ui.available_width() - w - 16.0;
+                        sound_picker(ui, setter, params, shared, load, st, loading, picker_w);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let color = if error { AMBER } else { SCREEN_DIM };
+                            ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).truncate());
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        ui.spacing_mut().interact_size.y = 0.0;
+                        ui.add_space(8.0);
+                        let on_screen = (SCREEN_DIM, AMBER);
+                        mini_in(ui, setter, &params.velocity_start, "VEL START", AMBER, on_screen);
+                        mini_in(ui, setter, &params.velocity_smear, "SMEAR", AMBER, on_screen);
+                        mini_in(ui, setter, &params.velocity_bright, "BRIGHT", AMBER, on_screen);
+                        mini_in(ui, setter, &params.bend_range, "BEND", AMBER, on_screen);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if shared.mts_connected.load(Ordering::Relaxed) {
+                                ui.label(RichText::new("MTS-ESP").monospace().size(10.0).color(LIT));
+                            }
+                            gesture_length(ui, setter, params);
+                        });
+                    });
+                });
+            });
+
+        // Mode and FFT size.
+        ui.allocate_ui_with_layout(Vec2::new(RIGHT, H), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                let mode = params.mode.value();
+                let idx = if mode == PlayMode::Notes { 0 } else { 1 };
+                if let Some(i) = segmented(ui, &["NOTES", "DRONE"], idx, true, EDGE) {
+                    let m = if i == 0 { PlayMode::Notes } else { PlayMode::Drone };
+                    if m != mode {
+                        set(setter, &params.mode, m);
+                    }
+                }
+            });
             let current = params.sample.read().unwrap().fft_size;
             let sizes = crate::stft::FFT_SIZES;
             let sel = sizes.iter().position(|&n| n == current).unwrap_or(0);
-            // Right-to-left layout: add in reverse so they read left-to-right.
-            if let Some(i) = segmented(ui, &["4096", "2048"], 1 - sel, !loading, EDGE) {
-                let n = sizes[1 - i];
-                if n != current {
-                    params.sample.write().unwrap().fft_size = n;
+            let labels: Vec<String> = sizes.iter().map(|n| n.to_string()).collect();
+            let labels: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            let picked = ui.horizontal(|ui| segmented(ui, &labels, sel, !loading, EDGE));
+            picked.response.on_hover_text_at_pointer("FFT size: 4096 = smoother, 2048 = sharper attacks");
+            if let Some(i) = picked.inner {
+                if sizes[i] != current {
+                    params.sample.write().unwrap().fft_size = sizes[i];
                     load(Task::Load);
                 }
             }
-            ui.label(RichText::new("FFT").size(11.0).color(DIM));
-            ui.add_space(10.0);
-            let mode = params.mode.value();
-            let idx = if mode == PlayMode::Notes { 1 } else { 0 };
-            if let Some(i) = segmented(ui, &["DRONE", "NOTES"], idx, true, EDGE) {
-                let m = if i == 1 { PlayMode::Notes } else { PlayMode::Drone };
-                if m != mode {
-                    set(setter, &params.mode, m);
-                }
-            }
-            ui.label(RichText::new("MODE").size(11.0).color(DIM));
-        });
-    });
-
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 0.0;
-        let row = Vec2::new(ui.available_width(), 13.0);
-        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            if shared.mts_connected.load(Ordering::Relaxed) {
-                ui.label(RichText::new("MTS-ESP").monospace().size(10.5).color(ACCENT));
-            }
-            mini(ui, setter, &params.bend_range, "PITCH BEND", ACCENT);
-            ui.add_space(4.0);
-            let (sep, _) = ui.allocate_exact_size(Vec2::new(1.5, 14.0), Sense::hover());
-            ui.painter().rect_filled(sep, 0.0, TRACK);
-            ui.add_space(4.0);
-            mini(ui, setter, &params.velocity_bright, "BRIGHT", VIOLET);
-            mini(ui, setter, &params.velocity_smear, "SMEAR", VIOLET);
-            mini(ui, setter, &params.velocity_start, "START", WARM);
-            ui.label(RichText::new("VELOCITY").size(10.5).strong().color(DIM));
-            ui.add_space(4.0);
-            let (sep, _) = ui.allocate_exact_size(Vec2::new(1.5, 14.0), Sense::hover());
-            ui.painter().rect_filled(sep, 0.0, TRACK);
-            ui.add_space(4.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                gesture_controls(ui, setter, params, shared);
-            });
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // Only what went wrong (a file that wouldn't load); the rest is on the screen.
-                let info = shared.info.lock().unwrap();
-                if info.error {
-                    ui.add(egui::Label::new(RichText::new(&info.status).size(11.5).color(WARM)).truncate());
-                }
-            });
         });
     });
 }
 
-/// Record a scrub, switch it on and set its length. Laid out right to left, so the controls
-/// are added last first.
-fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+/// The SpaceKidLabs logo as in ALIAS (brand/logo.svg): the 3:2 Lissajous mark, SPACEKID over a
+/// spaced-out LABS in Space Mono. `at` is the mark's left edge and centre; the logo's own units
+/// (mark 48 high) times `s`. Returns its right edge.
+fn spacekidlabs(ui: &egui::Ui, at: Pos2, s: f32, ink: Color32) -> f32 {
+    let p = |x: f32, y: f32| Pos2::new(at.x + (x - 16.0) * s, at.y + (y - 40.0) * s);
+    let mark: Vec<Pos2> = (0..=240)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / 240.0;
+            p(40.0 + 24.0 * (3.0 * t).cos(), 40.0 + 24.0 * (2.0 * t).sin())
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(mark, Stroke::new(1.25, ink)));
+    let mut right = at.x;
+    // (text, size, pitch per letter, baseline), in logo units; Space Mono's advance is 0.612 em.
+    for (word, size, track, base) in [("SPACEKID", 32.0, 0.1, 41.92), ("LABS", 16.0, 1.15, 61.12)] {
+        let pitch = size * (0.612 + track);
+        for (i, c) in word.chars().enumerate() {
+            let font = FontId::new(size * s, egui::FontFamily::Name("logo".into()));
+            let g = ui.painter().layout_no_wrap(c.to_string(), font, ink);
+            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0.0, |gl| gl.pos.y);
+            let pos = p(91.2 + pitch * i as f32, base) - Vec2::new(0.0, baseline);
+            right = right.max(pos.x + g.size().x);
+            ui.painter().galley(pos, g, ink);
+        }
+    }
+    right
+}
+
+/// Record a scrub and switch it on.
+fn gesture_buttons(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: &Shared) {
+    let armed = shared.gesture_armed.load(Ordering::Relaxed);
+    if small_button(ui, "⏺ REC", armed, WARM)
+        .on_hover_text_at_pointer("Record a gesture\nThen drag across the waveform and let go")
+        .clicked()
+    {
+        shared.gesture_armed.store(!armed, Ordering::Relaxed);
+    }
     if params.gesture_path.read().unwrap().points().is_some() {
-        let synced = params.gesture_sync.value();
-        if synced {
-            mini(ui, setter, &params.gesture_beats, "", VIOLET);
-        } else {
-            mini(ui, setter, &params.gesture_seconds, "", VIOLET);
-        }
-        let unit = RichText::new(if synced { "SYNC" } else { "FREE" }).size(10.0).color(DIM);
-        if ui
-            .add(egui::Label::new(unit).sense(Sense::click()))
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text_at_pointer("Length of the gesture in beats (sync) or seconds (free)\nClick to switch")
-            .clicked()
-        {
-            set(setter, &params.gesture_sync, !synced);
-        }
         let on = params.gesture.value();
         if small_button(ui, "GESTURE", on, VIOLET)
             .on_hover_text_at_pointer("Notes and the drone follow the recorded gesture")
@@ -474,12 +538,28 @@ fn gesture_controls(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, 
             set(setter, &params.gesture, !on);
         }
     }
-    let armed = shared.gesture_armed.load(Ordering::Relaxed);
-    if small_button(ui, "⏺ REC", armed, WARM)
-        .on_hover_text_at_pointer("Record a gesture\nThen drag across the waveform and let go")
+}
+
+/// The gesture's length, on the screen. Laid out right to left.
+fn gesture_length(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams) {
+    if params.gesture_path.read().unwrap().points().is_none() {
+        return;
+    }
+    let synced = params.gesture_sync.value();
+    let on_screen = (SCREEN_DIM, AMBER);
+    if synced {
+        mini_in(ui, setter, &params.gesture_beats, "", LILAC, on_screen);
+    } else {
+        mini_in(ui, setter, &params.gesture_seconds, "", LILAC, on_screen);
+    }
+    let unit = if synced { "GESTURE SYNC" } else { "GESTURE FREE" };
+    if ui
+        .add(egui::Label::new(RichText::new(unit).monospace().size(10.0).color(SCREEN_DIM)).sense(Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text_at_pointer("Length of the gesture in beats (sync) or seconds (free)\nClick to switch")
         .clicked()
     {
-        shared.gesture_armed.store(!armed, Ordering::Relaxed);
+        set(setter, &params.gesture_sync, !synced);
     }
 }
 
@@ -1344,6 +1424,7 @@ fn sound_picker(
     load: &dyn Fn(Task),
     st: &mut EditorState,
     loading: bool,
+    width: f32,
 ) {
     let name = params.sound_name.read().unwrap().clone();
     let current = st.library.index_of(&name);
@@ -1379,7 +1460,7 @@ fn sound_picker(
             None if name.is_empty() => (String::new(), "No sound — pick one".to_string()),
             None => (String::new(), name.clone()),
         };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(236.0, 24.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new((width - 52.0).max(120.0), 26.0), Sense::click());
         let painter = ui.painter();
         if response.hovered() || st.browser.open {
             painter.rect_filled(rect, 2.0, SCREEN_LINE);
@@ -1397,7 +1478,7 @@ fn sound_picker(
         let max = rect.right() - 20.0 - x;
         let mut job = egui::text::LayoutJob::simple_singleline(
             shown,
-            FontId::monospace(12.5),
+            FontId::monospace(16.0),
             if current.is_some() { AMBER } else { SCREEN_DIM },
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(max);

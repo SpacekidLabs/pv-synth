@@ -365,7 +365,7 @@ fn a_drag_while_armed_becomes_the_gesture() {
 fn clicking_the_suggestion_sets_root_and_fine() {
     let plugin = loaded_plugin();
     plugin.shared.info.lock().unwrap().pitch = Some(57.12);
-    let on_it = Pos2::new(600.0, 336.0);
+    let on_it = Pos2::new(600.0, 351.0);
     let params = PvParams::default();
     let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
     let root = params.root_note.preview_normalized(57);

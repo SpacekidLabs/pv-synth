@@ -95,6 +95,8 @@ for key in sorted(shipped):
         for font, f in (('Hack font', 'Hack-Regular.txt'), ('Noto Emoji font', 'OFL.txt'),
                         ('Ubuntu Light font', 'UFL.txt'), ('emoji-icon-font', 'emoji-icon-font-mit-license.txt')):
             add(font, (fonts / f).read_text(encoding='utf-8', errors='replace'))
+add('Space Mono font (SpaceKidLabs logo)', (root / 'licenses/OFL-1.1-SpaceMono.txt').read_text(encoding='utf-8'))
+index.append('  Space Mono font: SIL Open Font License 1.1. https://github.com/googlefonts/spacemono')
 if (root / 'vendor/mts-esp').is_dir():  # compiled by build.rs, so cargo doesn't list it
     add('MTS-ESP client SDK', (root / 'vendor/mts-esp/LICENSE').read_text(encoding='utf-8'))
     index.append('  MTS-ESP client SDK: ODDSound licence. https://github.com/ODDSound/MTS-ESP')
