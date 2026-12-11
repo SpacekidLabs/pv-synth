@@ -17,7 +17,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
 - **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
-- **Sounds.** 31 factory sounds (pads, drones, keys, textures, metal, motion, bass, morph), and your own: a saved sound keeps its samples, so it never depends on the original files.
+- **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
 - **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.

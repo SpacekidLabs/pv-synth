@@ -143,7 +143,7 @@ fn render_readme_screenshots() {
             voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
             hovered_file: None,
             focused: true,
-            sound: "Breath Pad",
+            sound: "Weather",
             browser: false,
         },
         Scene {
@@ -189,7 +189,7 @@ fn render_readme_screenshots() {
             voices: &[],
             hovered_file: None,
             focused: true,
-            sound: "Breath Pad",
+            sound: "Weather",
             browser: true,
         },
     ];
@@ -559,7 +559,7 @@ fn write_png(path: &Path, canvas: &Canvas) {
 #[test]
 #[ignore = "writes a PNG for the website"]
 fn render_site_screenshot() {
-    let name = std::env::var("PVSYNTH_SOUND").unwrap_or_else(|_| "Breath Pad".into());
+    let name = std::env::var("PVSYNTH_SOUND").unwrap_or_else(|_| "Weather".into());
     let sound = crate::library::factory().into_iter().find(|s| s.name == name).expect("a factory sound");
     let p = |id: &str, default: f32| sound.params.get(id).copied().unwrap_or(default);
     let d = ParamDefaults::default();

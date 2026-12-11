@@ -1,610 +1,482 @@
 [
- {
-  "name": "Breath Pad",
-  "category": "Pads",
-  "sample": "Breath Pad.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": -3.0,
-   "incoherence": 0.6,
-   "loop_mode": 1.0,
-   "release": 2200.0,
-   "root": 48.0,
-   "speed": 0.35,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_smear": 0.2
+  {
+    "name": "Choir",
+    "category": "BIRD",
+    "sample": "BIRD Choir.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.871
+    }
+  },
+  {
+    "name": "Molten",
+    "category": "BIRD",
+    "sample": "BIRD Molten.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.804
+    }
+  },
+  {
+    "name": "Weather",
+    "category": "BIRD",
+    "sample": "BIRD Weather.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.804
+    }
+  },
+  {
+    "name": "Drift",
+    "category": "GENDY",
+    "sample": "GENDY Drift.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.676
+    }
+  },
+  {
+    "name": "Glass",
+    "category": "GENDY",
+    "sample": "GENDY Glass.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.531
+    }
+  },
+  {
+    "name": "Reeds",
+    "category": "GENDY",
+    "sample": "GENDY Reeds.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.562
+    }
+  },
+  {
+    "name": "Choir Unfold",
+    "category": "ALIAS",
+    "sample": "ALIAS Choir Unfold.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.785
+    }
+  },
+  {
+    "name": "Fold Drift",
+    "category": "ALIAS",
+    "sample": "ALIAS Fold Drift.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.716
+    }
+  },
+  {
+    "name": "Underwater Churn",
+    "category": "ALIAS",
+    "sample": "ALIAS Underwater Churn.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.933
+    }
+  },
+  {
+    "name": "Glass Bloom",
+    "category": "ZETA",
+    "sample": "ZETA Glass Bloom.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.871
+    }
+  },
+  {
+    "name": "Gong Breath",
+    "category": "ZETA",
+    "sample": "ZETA Gong Breath.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 3.389
+    }
+  },
+  {
+    "name": "Shimmer Roll",
+    "category": "ZETA",
+    "sample": "ZETA Shimmer Roll.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.862
+    }
+  },
+  {
+    "name": "Stretch",
+    "category": "COIL",
+    "sample": "COIL Stretch.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.794
+    }
+  },
+  {
+    "name": "Talk",
+    "category": "COIL",
+    "sample": "COIL Talk.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.679
+    }
+  },
+  {
+    "name": "Twist",
+    "category": "COIL",
+    "sample": "COIL Twist.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.718
+    }
+  },
+  {
+    "name": "Mercury",
+    "category": "FERRO",
+    "sample": "FERRO Mercury.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.881
+    }
+  },
+  {
+    "name": "Orbit",
+    "category": "FERRO",
+    "sample": "FERRO Orbit.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.259
+    }
+  },
+  {
+    "name": "Whirlpool",
+    "category": "FERRO",
+    "sample": "FERRO Whirlpool.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.548
+    }
+  },
+  {
+    "name": "Phase Current",
+    "category": "KELP",
+    "sample": "KELP Phase Current.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 1.135
+    }
+  },
+  {
+    "name": "Tidal Fold",
+    "category": "KELP",
+    "sample": "KELP Tidal Fold.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.841
+    }
+  },
+  {
+    "name": "Undertow AM",
+    "category": "KELP",
+    "sample": "KELP Undertow AM.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.638
+    }
+  },
+  {
+    "name": "Four Bins Drift",
+    "category": "LOSSY",
+    "sample": "LOSSY Four Bins Drift.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.7
+    }
+  },
+  {
+    "name": "Satellite Wash",
+    "category": "LOSSY",
+    "sample": "LOSSY Satellite Wash.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.676
+    }
+  },
+  {
+    "name": "Starving Choir",
+    "category": "LOSSY",
+    "sample": "LOSSY Starving Choir.flac",
+    "fft_size": 4096,
+    "params": {
+      "attack": 300.0,
+      "release": 1800.0,
+      "fine": 0.0,
+      "root": 48.0,
+      "speed": 1.0,
+      "loop_mode": 1.0,
+      "loop_start": 0.02,
+      "loop_end": 0.86,
+      "transient": 0.3,
+      "incoherence": 0.1,
+      "spread": 0.25,
+      "gain": 0.61
+    }
   }
- },
- {
-  "name": "Even Pad",
-  "category": "Pads",
-  "sample": "Even Pad.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": 0.0,
-   "incoherence": 0.45,
-   "loop_mode": 1.0,
-   "release": 2200.0,
-   "root": 47.0,
-   "speed": 0.25,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Soft Loop Pad",
-  "category": "Pads",
-  "sample": "Soft Loop Pad.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": 0.0,
-   "formant": -3.0,
-   "incoherence": 0.3,
-   "loop_mode": 1.0,
-   "release": 2200.0,
-   "root": 51.0,
-   "speed": 0.5,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Low Pad",
-  "category": "Pads",
-  "sample": "Low Pad.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": 0.0,
-   "freeze": 1.0,
-   "incoherence": 0.45,
-   "loop_mode": 1.0,
-   "position": 0.3,
-   "release": 2200.0,
-   "root": 35.0,
-   "speed": 0.35,
-   "spread": 0.6,
-   "transient": 0.2,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Melodic Pad",
-  "category": "Pads",
-  "sample": "Melodic Pad.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": 0.0,
-   "incoherence": 0.55,
-   "loop_mode": 1.0,
-   "release": 2200.0,
-   "root": 58.0,
-   "speed": 0.2,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Long Hold",
-  "category": "Drones",
-  "sample": "Long Hold.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 900.0,
-   "fine": -36.0,
-   "freeze": 1.0,
-   "incoherence": 0.2,
-   "loop_mode": 1.0,
-   "position": 0.4,
-   "release": 3000.0,
-   "root": 70.0,
-   "speed": 0.15,
-   "spread": 0.5,
-   "transient": 0.0,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Airy Fifth",
-  "category": "Drones",
-  "sample": "Airy Fifth.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 900.0,
-   "fine": -7.0,
-   "incoherence": 0.35,
-   "loop_mode": 1.0,
-   "release": 3000.0,
-   "root": 56.0,
-   "speed": 0.08,
-   "spread": 0.5,
-   "transient": 0.0,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Feedback Line",
-  "category": "Drones",
-  "sample": "Feedback Line.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 900.0,
-   "fine": -31.0,
-   "formant": 0.0,
-   "incoherence": 0.35,
-   "loop_mode": 1.0,
-   "release": 3000.0,
-   "root": 63.0,
-   "speed": 0.05,
-   "spread": 0.5,
-   "transient": 0.0,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Sub Floor",
-  "category": "Drones",
-  "sample": "Sub Floor.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 900.0,
-   "fine": 16.0,
-   "incoherence": 0.1,
-   "loop_mode": 1.0,
-   "release": 3000.0,
-   "root": 31.0,
-   "speed": 0.2,
-   "spread": 0.5,
-   "transient": 0.0,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Damped String C",
-  "category": "Keys",
-  "sample": "Damped String C.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 3.0,
-   "fine": -1.0,
-   "incoherence": 0.05,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 900.0,
-   "retrigger": 1.0,
-   "root": 60.0,
-   "speed": 1.0,
-   "transient": 0.7,
-   "vel_bright": 0.4,
-   "vel_start": 0.1
-  }
- },
- {
-  "name": "Damped String G",
-  "category": "Keys",
-  "sample": "Damped String G.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 3.0,
-   "fine": 0.0,
-   "incoherence": 0.05,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 900.0,
-   "retrigger": 1.0,
-   "root": 43.0,
-   "speed": 1.0,
-   "transient": 0.7,
-   "vel_bright": 0.4,
-   "vel_start": 0.1
-  }
- },
- {
-  "name": "Soft Keys",
-  "category": "Keys",
-  "sample": "Soft Keys.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 3.0,
-   "fine": -47.0,
-   "incoherence": 0.1,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 900.0,
-   "retrigger": 1.0,
-   "root": 59.0,
-   "speed": 0.75,
-   "transient": 0.7,
-   "vel_bright": 0.4,
-   "vel_start": 0.1
-  }
- },
- {
-  "name": "Tape Keys",
-  "category": "Keys",
-  "sample": "Tape Keys.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 3.0,
-   "fine": 0.0,
-   "incoherence": 0.15,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 1400.0,
-   "retrigger": 1.0,
-   "root": 49.0,
-   "speed": 0.6,
-   "transient": 0.7,
-   "vel_bright": 0.4,
-   "vel_start": 0.1
-  }
- },
- {
-  "name": "Ascii Forge",
-  "category": "Textures",
-  "sample": "Ascii Forge.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 700.0,
-   "fine": 8.0,
-   "incoherence": 0.7,
-   "loop_mode": 1.0,
-   "noise": 0.03,
-   "release": 2600.0,
-   "root": 79.0,
-   "speed": 0.12,
-   "spread": 0.7,
-   "transient": 0.0,
-   "vel_smear": 0.3
-  }
- },
- {
-  "name": "Bright Smear",
-  "category": "Textures",
-  "sample": "Bright Smear.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 700.0,
-   "fine": 0.0,
-   "incoherence": 0.9,
-   "loop_mode": 1.0,
-   "noise": 0.01,
-   "release": 2600.0,
-   "root": 60.0,
-   "speed": 0.06,
-   "spread": 0.7,
-   "transient": 0.0,
-   "vel_smear": 0.3
-  }
- },
- {
-  "name": "Pitched Grain",
-  "category": "Textures",
-  "sample": "Pitched Grain.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 700.0,
-   "fine": 26.0,
-   "incoherence": 0.7,
-   "loop_mode": 1.0,
-   "noise": 0.01,
-   "release": 2600.0,
-   "root": 47.0,
-   "speed": -0.2,
-   "spread": 0.7,
-   "transient": 0.0,
-   "vel_smear": 0.3
-  }
- },
- {
-  "name": "Shapes",
-  "category": "Textures",
-  "sample": "Shapes.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 700.0,
-   "fine": 21.0,
-   "incoherence": 0.5,
-   "loop_mode": 1.0,
-   "noise": 0.01,
-   "release": 2600.0,
-   "root": 58.0,
-   "speed": 0.3,
-   "spread": 0.7,
-   "transient": 0.0,
-   "vel_smear": 0.3
-  }
- },
- {
-  "name": "Tape Feedback",
-  "category": "Textures",
-  "sample": "Tape Feedback.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 700.0,
-   "fine": -5.0,
-   "formant": 4.0,
-   "incoherence": 0.7,
-   "loop_mode": 1.0,
-   "noise": 0.01,
-   "release": 2600.0,
-   "root": 69.0,
-   "speed": 0.08,
-   "spread": 0.7,
-   "transient": 0.0,
-   "vel_smear": 0.3
-  }
- },
- {
-  "name": "Metal Sting",
-  "category": "Metal",
-  "sample": "Metal Sting.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 20.0,
-   "fine": 0.0,
-   "incoherence": 0.15,
-   "loop_mode": 1.0,
-   "position": 0.0,
-   "release": 2500.0,
-   "retrigger": 1.0,
-   "root": 39.0,
-   "speed": 0.2,
-   "spread": 0.3,
-   "transient": 0.0,
-   "vel_bright": 0.5,
-   "gain": 2.0
-  }
- },
- {
-  "name": "VCV Sting",
-  "category": "Metal",
-  "sample": "VCV Sting.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 20.0,
-   "fine": 0.0,
-   "incoherence": 0.35,
-   "loop_mode": 1.0,
-   "position": 0.0,
-   "release": 2500.0,
-   "retrigger": 1.0,
-   "root": 48.0,
-   "speed": 0.1,
-   "spread": 0.3,
-   "transient": 0.0,
-   "vel_bright": 0.5,
-   "gain": 2.0
-  }
- },
- {
-  "name": "Glass Whistle",
-  "category": "Metal",
-  "sample": "Glass Whistle.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 20.0,
-   "fine": -16.0,
-   "incoherence": 0.15,
-   "loop_mode": 1.0,
-   "position": 0.0,
-   "release": 1500.0,
-   "retrigger": 1.0,
-   "root": 91.0,
-   "speed": 0.5,
-   "spread": 0.3,
-   "transient": 0.0,
-   "vel_bright": 0.5
-  }
- },
- {
-  "name": "Trap Melody",
-  "category": "Motion",
-  "sample": "Trap Melody.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 15.0,
-   "fine": 5.0,
-   "incoherence": 0.0,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 600.0,
-   "retrigger": 1.0,
-   "root": 79.0,
-   "speed": 1.0,
-   "transient": 0.6,
-   "vel_start": 0.3
-  }
- },
- {
-  "name": "Glass Chords",
-  "category": "Motion",
-  "sample": "Glass Chords.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 15.0,
-   "fine": 0.0,
-   "incoherence": 0.2,
-   "loop_mode": 1.0,
-   "position": 0.0,
-   "release": 600.0,
-   "retrigger": 1.0,
-   "root": 64.0,
-   "speed": 0.5,
-   "transient": 0.3,
-   "vel_start": 0.3,
-   "gain": 0.45
-  }
- },
- {
-  "name": "Bright Loop",
-  "category": "Motion",
-  "sample": "Bright Loop.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 15.0,
-   "fine": 0.0,
-   "incoherence": 0.0,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 600.0,
-   "retrigger": 1.0,
-   "root": 60.0,
-   "speed": 1.0,
-   "transient": 0.6,
-   "vel_start": 0.3,
-   "gain": 1.4
-  }
- },
- {
-  "name": "Smooth Melody",
-  "category": "Motion",
-  "sample": "Smooth Melody.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 15.0,
-   "fine": 0.0,
-   "incoherence": 0.15,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 600.0,
-   "retrigger": 1.0,
-   "root": 50.0,
-   "speed": 0.75,
-   "transient": 0.6,
-   "vel_start": 0.3
-  }
- },
- {
-  "name": "Clean Sub",
-  "category": "Bass",
-  "sample": "Clean Sub.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 4.0,
-   "fine": -31.0,
-   "incoherence": 0.0,
-   "loop_mode": 0.0,
-   "position": 0.0,
-   "release": 500.0,
-   "retrigger": 1.0,
-   "root": 37.0,
-   "speed": 1.0,
-   "transient": 0.8,
-   "vel_bright": 0.3
-  }
- },
- {
-  "name": "Plant 808",
-  "category": "Bass",
-  "sample": "Plant 808.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 4.0,
-   "fine": 0.0,
-   "incoherence": 0.0,
-   "loop_mode": 2.0,
-   "position": 0.0,
-   "release": 800.0,
-   "retrigger": 1.0,
-   "root": 28.0,
-   "speed": 1.0,
-   "transient": 0.8,
-   "vel_bright": 0.3
-  }
- },
- {
-  "name": "Bass Pad",
-  "category": "Bass",
-  "sample": "Bass Pad.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 60.0,
-   "fine": 0.0,
-   "incoherence": 0.2,
-   "loop_mode": 1.0,
-   "position": 0.0,
-   "release": 900.0,
-   "retrigger": 1.0,
-   "root": 37.0,
-   "speed": 0.5,
-   "transient": 0.8,
-   "vel_bright": 0.3
-  }
- },
- {
-  "name": "Breath Into Metal",
-  "category": "Morph",
-  "sample": "Breath Pad.flac",
-  "sample_b": "Metal Sting.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": -3.0,
-   "gain": 1.45,
-   "incoherence": 0.6,
-   "loop_mode": 1.0,
-   "morph": 0.4,
-   "release": 2200.0,
-   "root": 48.0,
-   "speed": 0.35,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_morph": 0.4,
-   "vel_smear": 0.2
-  }
- },
- {
-  "name": "Keys Of Glass",
-  "category": "Morph",
-  "sample": "Soft Keys.flac",
-  "sample_b": "Glass Whistle.flac",
-  "fft_size": 2048,
-  "params": {
-   "attack": 3.0,
-   "fine": -47.0,
-   "gain": 1.75,
-   "incoherence": 0.1,
-   "loop_mode": 0.0,
-   "morph": 0.8,
-   "morph_mode": 1.0,
-   "position": 0.0,
-   "release": 900.0,
-   "retrigger": 1.0,
-   "root": 59.0,
-   "speed": 0.75,
-   "transient": 0.7,
-   "vel_bright": 0.4,
-   "vel_start": 0.1
-  }
- },
- {
-  "name": "Pad Into Tape",
-  "category": "Morph",
-  "sample": "Melodic Pad.flac",
-  "sample_b": "Tape Feedback.flac",
-  "fft_size": 4096,
-  "params": {
-   "attack": 450.0,
-   "fine": 0.0,
-   "incoherence": 0.55,
-   "loop_mode": 1.0,
-   "morph": 0.5,
-   "release": 2200.0,
-   "root": 58.0,
-   "speed": 0.2,
-   "spread": 0.4,
-   "transient": 0.2,
-   "vel_morph": -0.3,
-   "vel_smear": 0.2
-  }
- }
 ]
