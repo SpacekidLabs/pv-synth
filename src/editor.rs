@@ -8,7 +8,7 @@
 
 use crate::library::{self, Library};
 use crate::{
-    gesture, is_audio_file, GuiNote, LoopMode, PlayMode, PvParams, PvSynth, Shared, Task, ALL_NOTES_OFF,
+    gesture, is_audio_file, GuiNote, LoopMode, PlayMode, PvParams, PvSynth, Shared, Task,
     AUDIO_EXTENSIONS,
 };
 use nih_plug::prelude::*;
@@ -148,38 +148,8 @@ fn resize_corner(ctx: &egui::Context, state: &EguiState) {
         });
 }
 
-/// Musical-typing layout (same as most DAWs): the home row is the white keys from C, the row
-/// above holds the sharps.
-const KEYMAP: [(Key, i32, &str); 18] = [
-    (Key::A, 0, "A"),
-    (Key::W, 1, "W"),
-    (Key::S, 2, "S"),
-    (Key::E, 3, "E"),
-    (Key::D, 4, "D"),
-    (Key::F, 5, "F"),
-    (Key::T, 6, "T"),
-    (Key::G, 7, "G"),
-    (Key::Y, 8, "Y"),
-    (Key::H, 9, "H"),
-    (Key::U, 10, "U"),
-    (Key::J, 11, "J"),
-    (Key::K, 12, "K"),
-    (Key::O, 13, "O"),
-    (Key::L, 14, "L"),
-    (Key::P, 15, "P"),
-    (Key::Semicolon, 16, ";"),
-    (Key::Quote, 17, "'"),
-];
-const MIN_OCTAVE: i32 = -1;
-const MAX_OCTAVE: i32 = 8;
-
 /// GUI-thread state that lives as long as the editor.
 pub struct EditorState {
-    /// Octave of the `A` key; C4 = MIDI 60 when this is 4.
-    octave: i32,
-    velocity: f32,
-    /// Physical key -> the note it started (so octave changes mid-press still release correctly).
-    held_keys: Vec<(Key, u8)>,
     mouse_note: Option<u8>,
     /// The scrub being recorded, as (seconds, position).
     recording: Vec<(f64, f32)>,
@@ -201,33 +171,12 @@ struct Browser {
     anchor: Option<Rect>,
 }
 
-impl EditorState {
-    fn base_note(&self) -> i32 {
-        12 * (self.octave + 1)
-    }
-
-    fn release_everything(&mut self, shared: &Shared) {
-        if !self.held_keys.is_empty() || self.mouse_note.is_some() {
-            self.held_keys.clear();
-            self.mouse_note = None;
-            shared.send_note(GuiNote {
-                note: ALL_NOTES_OFF,
-                velocity: 0.0,
-                on: false,
-            });
-        }
-    }
-}
-
 pub fn create(
     params: Arc<PvParams>,
     shared: Arc<Shared>,
     executor: AsyncExecutor<PvSynth>,
 ) -> Option<Box<dyn Editor>> {
     let state = EditorState {
-        octave: 4,
-        velocity: 0.8,
-        held_keys: Vec::with_capacity(16),
         mouse_note: None,
         recording: Vec::new(),
         library: Library::load(),
@@ -317,7 +266,6 @@ fn draw(
     }
 
     handle_file_drop(ctx, shared, load);
-    handle_typing(ctx, shared, st);
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(14)))
@@ -1239,68 +1187,8 @@ fn toggle(ui: &mut egui::Ui, setter: &ParamSetter, param: &BoolParam, label: &st
 // Keyboard: computer keys and on-screen piano
 // ---------------------------------------------------------------------------------------------
 
-fn handle_typing(ctx: &egui::Context, shared: &Shared, st: &mut EditorState) {
-    // Losing focus would otherwise leave notes hanging (the key-up goes to another window).
-    if !ctx.input(|i| i.focused) {
-        st.release_everything(shared);
-        return;
-    }
-    if ctx.wants_keyboard_input() {
-        return;
-    }
-
-    let events = ctx.input(|i| i.events.clone());
-    for event in events {
-        let egui::Event::Key {
-            key,
-            physical_key,
-            pressed,
-            repeat,
-            modifiers,
-        } = event
-        else {
-            continue;
-        };
-        if modifiers.command || modifiers.ctrl || modifiers.mac_cmd {
-            continue;
-        }
-        let key = physical_key.unwrap_or(key);
-
-        if !pressed {
-            if let Some(i) = st.held_keys.iter().position(|(k, _)| *k == key) {
-                let (_, note) = st.held_keys.swap_remove(i);
-                shared.send_note(GuiNote { note, velocity: 0.0, on: false });
-            }
-            continue;
-        }
-        if repeat {
-            continue;
-        }
-        match key {
-            Key::Z => st.octave = (st.octave - 1).max(MIN_OCTAVE),
-            Key::X => st.octave = (st.octave + 1).min(MAX_OCTAVE),
-            Key::C => st.velocity = (st.velocity - 0.1).max(0.1),
-            Key::V => st.velocity = (st.velocity + 0.1).min(1.0),
-            _ => {
-                if let Some(&(_, offset, _)) = KEYMAP.iter().find(|(k, _, _)| *k == key) {
-                    let note = st.base_note() + offset;
-                    if (0..128).contains(&note) && !st.held_keys.iter().any(|(k, _)| *k == key) {
-                        st.held_keys.push((key, note as u8));
-                        shared.send_note(GuiNote {
-                            note: note as u8,
-                            velocity: st.velocity,
-                            on: true,
-                        });
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// White keys in and out of the typing range.
-const KEY_IN: Color32 = Color32::from_rgb(244, 244, 240);
-const KEY_OUT: Color32 = Color32::from_rgb(222, 222, 217);
+/// White keys.
+const KEY_WHITE: Color32 = Color32::from_rgb(244, 244, 240);
 
 fn is_black(note: i32) -> bool {
     matches!(note.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
@@ -1312,8 +1200,8 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
-    // Show one octave below the typing range and two above it.
-    let first = (st.base_note() - 12).clamp(0, 128 - 12 * OCTAVES);
+    // C2 to C6.
+    let first = 36;
     let last = first + 12 * OCTAVES; // exclusive
     let whites: Vec<i32> = (first..last).filter(|n| !is_black(*n)).collect();
     let white_w = rect.width() / whites.len() as f32;
@@ -1334,39 +1222,15 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
         Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(black_w, black_h))
     };
 
-    let typing_lo = st.base_note();
-    let typing_hi = typing_lo + 17;
-    let label_for = |note: i32| -> Option<&'static str> {
-        KEYMAP
-            .iter()
-            .find(|(_, off, _)| typing_lo + off == note)
-            .map(|(_, _, l)| *l)
-    };
     let root = params.root_note.value();
     let lit = |note: i32| shared.is_note_held(note as u8) || st.mouse_note == Some(note as u8);
 
     for (i, &note) in whites.iter().enumerate() {
         let r = white_rect(i);
-        let in_range = (typing_lo..=typing_hi).contains(&note);
-        let fill = if lit(note) {
-            LIT
-        } else if in_range {
-            KEY_IN
-        } else {
-            KEY_OUT
-        };
+        let fill = if lit(note) { LIT } else { KEY_WHITE };
         let r = r.expand2(Vec2::new(0.75, 0.0));
         painter.rect_filled(r, 0.0, fill);
         painter.rect_stroke(r, 0.0, Stroke::new(1.0, EDGE), StrokeKind::Middle);
-        if let Some(l) = label_for(note) {
-            painter.text(
-                Pos2::new(r.center().x, r.bottom() - 26.0),
-                Align2::CENTER_CENTER,
-                l,
-                FontId::monospace(11.0),
-                DIM,
-            );
-        }
         if note % 12 == 0 {
             painter.text(
                 Pos2::new(r.center().x, r.bottom() - 9.0),
@@ -1384,15 +1248,6 @@ fn piano(ui: &mut egui::Ui, params: &PvParams, shared: &Shared, st: &mut EditorS
         let r = black_rect(note);
         let fill = if lit(note) { LIT_SOFT } else { EDGE };
         painter.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, fill);
-        if let Some(l) = label_for(note) {
-            painter.text(
-                Pos2::new(r.center().x, r.bottom() - 10.0),
-                Align2::CENTER_CENTER,
-                l,
-                FontId::monospace(10.0),
-                TRACK,
-            );
-        }
         if note == root {
             painter.circle_filled(Pos2::new(r.center().x, r.bottom() - 22.0), 3.0, WARM);
         }

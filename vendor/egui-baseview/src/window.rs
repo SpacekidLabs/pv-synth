@@ -614,20 +614,14 @@ where
                     _ => (),
                 }
 
-                // PVSYNTH patch: hand keys the editor doesn't use back to the host (see
-                // `translate::is_typing_key`), unless a text field is being edited.
-                let command_held = self.egui_input.modifiers.command
-                    || self.egui_input.modifiers.ctrl
-                    || self.egui_input.modifiers.mac_cmd;
+                // PVSYNTH patch: every key goes back to the host (its transport, shortcuts and
+                // computer MIDI keyboard), unless a text field is being edited.
                 let is_modifier = matches!(
                     event.code,
                     Code::ShiftLeft | Code::ShiftRight | Code::ControlLeft | Code::ControlRight
                         | Code::AltLeft | Code::AltRight | Code::MetaLeft | Code::MetaRight
                 );
-                if !is_modifier
-                    && !self.egui_ctx.wants_keyboard_input()
-                    && (command_held || !crate::translate::is_typing_key(event.code))
-                {
+                if !is_modifier && !self.egui_ctx.wants_keyboard_input() {
                     return EventStatus::Ignored;
                 }
 

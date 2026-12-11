@@ -292,9 +292,6 @@ fn loaded_plugin() -> PvSynth {
 
 fn new_state() -> EditorState {
     EditorState {
-        octave: 4,
-        velocity: 0.8,
-        held_keys: Vec::new(),
         mouse_note: None,
         recording: Vec::new(),
         library: Library::load(),

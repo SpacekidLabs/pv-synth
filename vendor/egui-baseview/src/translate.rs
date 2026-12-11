@@ -141,11 +141,3 @@ pub(crate) fn translate_code(code: keyboard_types::Code) -> Option<egui::Key> {
         _ => return None,
     })
 }
-
-/// PVSYNTH patch: keys a plugin may claim for musical typing. Everything else (Space, function
-/// keys, arrows, anything with Cmd/Ctrl held) is passed back to the host so DAW shortcuts such
-/// as Space = play and Cmd+S = save keep working while the plugin window has focus.
-pub(crate) fn is_typing_key(code: keyboard_types::Code) -> bool {
-    use keyboard_types::Code as C;
-    !matches!(code, C::Space) && translate_code(code).is_some()
-}
