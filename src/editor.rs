@@ -549,27 +549,6 @@ fn screen_button_shaped(ui: &mut egui::Ui, label: &str, on: bool, corners: Corne
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Joined screen buttons, one of them on. Returns the clicked index.
-fn screen_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
-    let mut clicked = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let last = labels.len() - 1;
-        for (i, label) in labels.iter().enumerate() {
-            let corners = CornerRadius {
-                nw: if i == 0 { 4 } else { 0 },
-                sw: if i == 0 { 4 } else { 0 },
-                ne: if i == last { 4 } else { 0 },
-                se: if i == last { 4 } else { 0 },
-            };
-            if screen_button_shaped(ui, label, i == selected, corners).clicked() {
-                clicked = Some(i);
-            }
-        }
-    });
-    clicked
-}
-
 // ---------------------------------------------------------------------------------------------
 // Waveform
 // ---------------------------------------------------------------------------------------------
@@ -1170,25 +1149,39 @@ fn voice_mode_choice(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams)
 
 /// The screen button, small, for a section's title line: joined, one of them on.
 fn tiny_choice(ui: &mut egui::Ui, labels: &[&str], selected: usize, hint: &str) -> Option<usize> {
-    let font = FontId::monospace(9.5);
+    joined_choice(ui, labels, selected, hint, 16.0, 9.5, 10.0)
+}
+
+/// Joined screen buttons drawn as one piece (so a right-to-left layout can't flip them).
+fn joined_choice(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    hint: &str,
+    h: f32,
+    size: f32,
+    pad: f32,
+) -> Option<usize> {
+    let font = FontId::monospace(size);
     let widths: Vec<f32> = labels
         .iter()
-        .map(|l| ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), TEXT).size().x) + 10.0)
-        .map(|w| w.max(16.0))
+        .map(|l| ui.fonts(|f| f.layout_no_wrap(l.to_string(), font.clone(), TEXT).size().x) + 2.0 * pad)
+        .map(|w| w.max(h))
         .collect();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), 16.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(widths.iter().sum(), h), Sense::click());
+    let radius = if h > 18.0 { 4 } else { 3 };
     let painter = ui.painter();
     let mut x = rect.left();
     let mut clicked = None;
     let pointer = response.interact_pointer_pos();
     let last = labels.len() - 1;
     for (i, (label, w)) in labels.iter().zip(&widths).enumerate() {
-        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, 16.0));
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, h));
         let corners = CornerRadius {
-            nw: if i == 0 { 3 } else { 0 },
-            sw: if i == 0 { 3 } else { 0 },
-            ne: if i == last { 3 } else { 0 },
-            se: if i == last { 3 } else { 0 },
+            nw: if i == 0 { radius } else { 0 },
+            sw: if i == 0 { radius } else { 0 },
+            ne: if i == last { radius } else { 0 },
+            se: if i == last { radius } else { 0 },
         };
         let on = i == selected;
         painter.rect_filled(r, corners, if on { AMBER } else { BUTTON_FILL });
@@ -1272,16 +1265,18 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 ui.spacing_mut().item_spacing.x = 10.0;
                 mini_in(ui, setter, &params.velocity_morph, "VEL", LILAC, (SCREEN_DIM, SCREEN_TEXT));
                 let colour = params.morph_mode.value() == crate::MorphMode::Colour;
-                ui.scope(|ui| {
-                    // Right to left: COLOUR is added first so it ends up on the right.
-                    let picked = ui.horizontal(|ui| screen_choice(ui, &["COLOUR", "BLEND"], if colour { 0 } else { 1 }));
-                    picked.response.on_hover_text_at_pointer(
-                        "Blend: both samples' partials, under formants that glide\nColour: A's partials, coloured by B's formants",
-                    );
-                    if let Some(i) = picked.inner {
-                        set(setter, &params.morph_mode, if i == 0 { crate::MorphMode::Colour } else { crate::MorphMode::Blend });
-                    }
-                });
+                let picked = joined_choice(
+                    ui,
+                    &["BLEND", "COLOUR"],
+                    colour as usize,
+                    "Blend: both samples' partials, under formants that glide\nColour: A's partials, coloured by B's formants",
+                    22.0,
+                    10.5,
+                    8.0,
+                );
+                if let Some(i) = picked {
+                    set(setter, &params.morph_mode, if i == 1 { crate::MorphMode::Colour } else { crate::MorphMode::Blend });
+                }
                 if shared.has_sample_b()
                     && !loading
                     && screen_button(ui, "REMOVE B", false).on_hover_text_at_pointer("Take sample B away").clicked()
