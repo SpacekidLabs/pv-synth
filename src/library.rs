@@ -379,6 +379,9 @@ mod factory_tools {
     /// Play a note list through a factory sound (showcase music ear tests).
     /// PVSYNTH_SONG = text file of "on off note velocity" lines (seconds), PVSYNTH_SONG_SOUND =
     /// sound name, PVSYNTH_SONG_OUT = wav. PVSYNTH_SONG_ENV = "attack_ms release_ms" (optional).
+    /// PVSYNTH_SONG_MOVES (optional) = lines of knob moves "id t0 t1 from to" (seconds, plain
+    /// values; ids: position speed transient noise incoherence formant spread freeze), and
+    /// "gesture seconds p1 p2 …" (a path through those positions, looped from the start).
     #[test]
     #[ignore = "a tool for showcase ear tests"]
     fn render_song() {
@@ -397,7 +400,7 @@ mod factory_tools {
         engine.set_analysis(Box::new(analysis));
         let p = |id: &str| plain(&sound, &params, id);
         let loop_mode = [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot][p("loop_mode") as usize];
-        let hop = HopParams {
+        let mut hop = HopParams {
             speed: p("speed"),
             freeze: p("freeze") > 0.5,
             transient_preserve: p("transient"),
@@ -444,6 +447,32 @@ mod factory_tools {
             }
         }
         events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Knob moves, and an optional gesture.
+        let mut moves: Vec<(String, f32, f32, f32, f32)> = Vec::new();
+        if let Ok(file) = std::env::var("PVSYNTH_SONG_MOVES") {
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                let n: Vec<f32> = w.iter().skip(1).filter_map(|x| x.parse().ok()).collect();
+                match (w.first(), n.len()) {
+                    (Some(&"gesture"), k) if k >= 3 => {
+                        let keys = &n[1..];
+                        let points: [f32; crate::gesture::PATH_POINTS] = std::array::from_fn(|i| {
+                            let x = i as f32 / (crate::gesture::PATH_POINTS - 1) as f32 * (keys.len() - 1) as f32;
+                            let j = (x as usize).min(keys.len() - 2);
+                            let f = x - j as f32;
+                            let f = f * f * (3.0 - 2.0 * f);
+                            keys[j] + (keys[j + 1] - keys[j]) * f
+                        });
+                        engine.set_path(&points);
+                        hop.gesture = true;
+                        hop.gesture_rate = 1.0 / (n[0] as f64 * RATE as f64);
+                    }
+                    (Some(id), 4) => moves.push((id.to_string(), n[0], n[1], n[2], n[3])),
+                    _ => {}
+                }
+            }
+        }
+        let mut position = f32::NAN;
         let end = events.last().map_or(0.0, |e| e.0) + release / 1000.0 + 1.0;
         let (mut left, mut right) = (Vec::new(), Vec::new());
         let mut next = 0;
@@ -451,6 +480,32 @@ mod factory_tools {
         let lim_release = 1.0 - (-1.0 / (0.05 * RATE)).exp();
         for i in 0..(end * RATE) as usize {
             let t = i as f32 / RATE;
+            if i % 256 == 0 {
+                for (id, t0, t1, a, b) in &moves {
+                    if t < *t0 || t > *t1 + 256.0 / RATE {
+                        continue;
+                    }
+                    let f = ((t - t0) / (t1 - t0).max(1e-3)).clamp(0.0, 1.0);
+                    let f = f * f * (3.0 - 2.0 * f);
+                    let v = a + (b - a) * f;
+                    match id.as_str() {
+                        "position" => {
+                            if v != position {
+                                engine.seek(v);
+                                position = v;
+                            }
+                        }
+                        "speed" => hop.speed = v,
+                        "transient" => hop.transient_preserve = v,
+                        "noise" => hop.noise_threshold = v,
+                        "incoherence" => hop.incoherence = v,
+                        "formant" => hop.formant = v,
+                        "spread" => hop.spread = v,
+                        "freeze" => hop.freeze = v > 0.5,
+                        other => panic!("no move for {other}"),
+                    }
+                }
+            }
             while next < events.len() && events[next].0 <= t {
                 let (_, on, note, vel) = events[next];
                 if on {
