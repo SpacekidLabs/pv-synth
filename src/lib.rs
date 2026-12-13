@@ -408,13 +408,15 @@ impl PvParams {
             gain: FloatParam::new(
                 "Gain",
                 util::db_to_gain(d.gain_db),
+                // The bottom of the knob is silence (it stopped at -36 dB).
                 FloatRange::Skewed {
-                    min: util::db_to_gain(-36.0),
+                    min: 0.0,
                     max: util::db_to_gain(12.0),
                     factor: FloatRange::gain_skew_factor(-36.0, 12.0),
                 },
             )
-            .with_smoother(SmoothingStyle::Logarithmic(50.0))
+            // Linear: a logarithmic smoother cannot reach a gain of 0.
+            .with_smoother(SmoothingStyle::Linear(50.0))
             .with_unit(" dB")
             .with_value_to_string(formatters::v2s_f32_gain_to_db(1))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
@@ -1272,6 +1274,13 @@ clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn gain_knob_bottom_is_silence() {
+        let params = super::PvParams::default();
+        assert_eq!(params.gain.preview_plain(0.0), 0.0);
+        assert_eq!(params.gain.normalized_value_to_string(0.0, true), "-inf dB");
+    }
 
     #[test]
     fn the_limiter_never_goes_over_and_lets_quiet_sound_through() {
