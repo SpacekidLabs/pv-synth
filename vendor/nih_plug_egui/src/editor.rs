@@ -71,6 +71,11 @@ where
         let state = self.user_state.clone();
         let egui_state = self.egui_state.clone();
 
+        // Cubase patch (hold.rs): every edit from the editor stays open long enough for the
+        // host to send it back to the plugin.
+        let holding = Arc::new(crate::hold::HoldingContext::new(context));
+        let context: Arc<dyn GuiContext> = holding.clone();
+
         let (unscaled_width, unscaled_height) = self.egui_state.size();
         let scaling_factor = self.scaling_factor.load();
         let window = EguiWindow::open_parented(
@@ -105,6 +110,10 @@ where
             state,
             move |egui_ctx, _queue, state| build(egui_ctx, &mut state.write()),
             move |egui_ctx, queue, state| {
+                // Close the edits held open long enough; repaint soon while some still wait.
+                if holding.flush() {
+                    egui_ctx.request_repaint_after(crate::hold::HOLD);
+                }
                 let setter = ParamSetter::new(context.as_ref());
 
                 // If the window was requested to resize

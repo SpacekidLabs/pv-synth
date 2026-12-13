@@ -78,12 +78,37 @@ while /usr/libexec/PlistBuddy -c "Print :$i" "$OUT_DIR/components.plist" >/dev/n
   i=$((i + 1))
 done
 
+# Every installer replaces the old version (rule 3591c5abc88a): after installing into /Library,
+# remove this plugin's own older bundles from the user's ~/Library/Audio/Plug-Ins (test builds,
+# hand copies) so a DAW can't load the old one, then make macOS re-read its AU list. The names
+# are the ones this package installs, so nothing else is touched.
+SCRIPTS="$OUT_DIR/scripts"
+rm -rf "$SCRIPTS"
+mkdir -p "$SCRIPTS"
+{
+  echo '#!/bin/sh'
+  echo 'user=$(stat -f %Su /dev/console 2>/dev/null)'
+  echo 'if [ -n "$user" ] && [ "$user" != "root" ]; then'
+  echo '  home=$(dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | awk '"'"'{print $2}'"'"')'
+  echo '  if [ -n "$home" ] && [ -d "$home/Library/Audio/Plug-Ins" ]; then'
+  (cd "$STAGE/Library/Audio/Plug-Ins" && find . -mindepth 2 -maxdepth 2 \( -name '*.vst3' -o -name '*.clap' -o -name '*.component' -o -name '*.vst' \)) |
+    sed 's|^\./||' | while IFS= read -r rel; do
+      printf '    rm -rf "$home/Library/Audio/Plug-Ins/%s"\n' "$rel"
+    done
+  echo '  fi'
+  echo 'fi'
+  echo 'killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true'
+  echo 'exit 0'
+} > "$SCRIPTS/postinstall"
+chmod +x "$SCRIPTS/postinstall"
+
 pkgbuild \
   --root "$STAGE" \
   --component-plist "$OUT_DIR/components.plist" \
   --identifier "$PKG_ID.plugins" \
   --version "$VERSION" \
   --install-location / \
+  --scripts "$SCRIPTS" \
   "$OUT_DIR/plugins.pkg" >/dev/null
 
 sed "s/@VERSION@/$VERSION/g" scripts/pkg/welcome.html > "$RES/welcome.html"
