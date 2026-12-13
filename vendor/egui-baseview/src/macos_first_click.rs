@@ -17,33 +17,77 @@ pub(crate) fn left_down() -> bool {
     buttons & 1 == 1
 }
 
-/// Whether the event AppKit is handling right now is a left click in `window`'s own window.
-pub(crate) fn focused_by_click(window: &baseview::Window<'_>) -> bool {
+/// The click (AppKit's event number, shared by a click's mouse-down and mouse-up) that
+/// AppKit is handling right now, if it is a left click in `window`'s own window.
+///
+/// Local patch (2026-12-13): Cubase delivers the click's own press and release AND a
+/// `Focused` while that click is being handled, so the editor's made-up press came on top
+/// of the real one and every button fired twice (a toggle went on and straight back off).
+/// The editor remembers the number of each real press/release and makes up a press only
+/// for a click it has not seen.
+pub(crate) fn current_click(window: &baseview::Window<'_>) -> Option<isize> {
     let RawWindowHandle::AppKit(handle) = window.raw_window_handle() else {
-        return false;
+        return None;
     };
     let view = handle.ns_view as *mut Object;
     if view.is_null() {
-        return false;
+        return None;
     }
-    // SAFETY: the view is this plugin's own live NSView; currentEvent, window and type
-    // only read, and every pointer is checked for null.
+    // SAFETY: the view is this plugin's own live NSView; currentEvent, window, type and
+    // eventNumber only read, and every pointer is checked for null.
     unsafe {
         let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
         let event: *mut Object = msg_send![app, currentEvent];
         if event.is_null() {
-            return false;
+            return None;
         }
         let kind: u64 = match (*event).send_message(Sel::register("type"), ()) {
             Ok(kind) => kind,
-            Err(_) => return false,
+            Err(_) => return None,
         };
         if kind != LEFT_MOUSE_DOWN && kind != LEFT_MOUSE_UP {
-            return false;
+            return None;
         }
         let event_window: *mut Object = msg_send![event, window];
         let own_window: *mut Object = msg_send![view, window];
-        !event_window.is_null() && event_window == own_window
+        if event_window.is_null() || event_window != own_window {
+            return None;
+        }
+        let number: isize = msg_send![event, eventNumber];
+        Some(number)
+    }
+}
+
+/// Whether focus arriving during `click` should get a made-up press: only when no press is
+/// made up already and the real press/release of that click has not reached the view.
+pub(crate) fn should_fake_press(click: Option<isize>, faking: bool, last_real: Option<isize>) -> bool {
+    match click {
+        Some(n) => !faking && last_real != Some(n),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_fake_press;
+
+    #[test]
+    fn live_click_that_never_reaches_the_view_is_made_up() {
+        // Live: only Focused arrives for click 7.
+        assert!(should_fake_press(Some(7), false, Some(6)));
+        assert!(should_fake_press(Some(7), false, None));
+    }
+
+    #[test]
+    fn cubase_click_that_reached_the_view_is_not_doubled() {
+        // Cubase: the real press/release of click 7 came first, then Focused.
+        assert!(!should_fake_press(Some(7), false, Some(7)));
+    }
+
+    #[test]
+    fn no_second_made_up_press_and_no_press_without_a_click() {
+        assert!(!should_fake_press(Some(7), true, Some(6)));
+        assert!(!should_fake_press(None, false, None));
     }
 }
 
