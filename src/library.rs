@@ -74,8 +74,9 @@ impl Entry {
 
 impl Library {
     pub fn load() -> Self {
-        let mut sounds: Vec<Entry> = factory()
-            .into_iter()
+        // Init first: no sample, every control at its default.
+        let mut sounds: Vec<Entry> = std::iter::once(init_sound())
+            .chain(factory())
             .map(|sound| Entry { sound, file: None })
             .collect();
         sounds.extend(user_sounds());
@@ -90,12 +91,20 @@ impl Library {
     pub fn categories(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for e in &self.sounds {
-            if !out.contains(&e.sound.category) {
+            if !e.sound.category.is_empty() && !out.contains(&e.sound.category) {
                 out.push(e.sound.category.clone());
             }
         }
         out
     }
+}
+
+/// The name of the empty sound at the top of the list.
+pub const INIT: &str = "Init";
+
+/// Init: no sample, every control at its default, no gesture.
+pub fn init_sound() -> Sound {
+    serde_json::from_str(r#"{"name":"Init","category":""}"#).expect("Init is valid")
 }
 
 pub fn factory() -> Vec<Sound> {
@@ -180,7 +189,8 @@ pub fn apply(
         })?),
         None => None,
     };
-    if factory_file.is_none() && sound.audio.is_none() {
+    let init = sound.name == INIT && sound.sample.is_none() && sound.audio.is_none();
+    if factory_file.is_none() && sound.audio.is_none() && !init {
         return Err(format!("{} has no sample", sound.name));
     }
     let factory_b = match &sound.sample_b {
@@ -192,6 +202,9 @@ pub fn apply(
 
     let ctx = setter.raw_context;
     for (id, ptr, _) in params.param_map() {
+        if id == "edits" {
+            continue;
+        }
         // SAFETY: the pointers come from `params`, which outlives this call.
         unsafe {
             let normalized = match sound.params.get(&id) {
@@ -228,6 +241,10 @@ pub fn apply(
             sample.audio = sound.audio.clone();
         }
     }
+    if init {
+        load(Task::Clear);
+        return Ok(());
+    }
     match factory_file {
         Some(path) => load(Task::LoadFile(path)),
         None => load(Task::Load),
@@ -253,6 +270,7 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
     let values = params
         .param_map()
         .into_iter()
+        .filter(|(id, _, _)| id != "edits")
         // SAFETY: as in `apply`.
         .map(|(id, ptr, _)| (id, unsafe { ptr.unmodulated_plain_value() }))
         .collect();
@@ -356,6 +374,153 @@ mod factory_tools {
             decoded.channels.iter().map(|c| loader::resample(c, decoded.sample_rate, RATE)).collect();
         let analysis = Analysis::compute(&channels, fft, RATE);
         (channels, analysis)
+    }
+
+    /// Play a note list through a factory sound (showcase music ear tests).
+    /// PVSYNTH_SONG = text file of "on off note velocity" lines (seconds), PVSYNTH_SONG_SOUND =
+    /// sound name, PVSYNTH_SONG_OUT = wav. PVSYNTH_SONG_ENV = "attack_ms release_ms" (optional).
+    /// PVSYNTH_SONG_MOVES (optional) = lines of knob moves "id t0 t1 from to" (seconds, plain
+    /// values; ids: position speed transient noise incoherence formant spread freeze), and
+    /// "gesture seconds p1 p2 …" (a path through those positions, looped from the start).
+    #[test]
+    #[ignore = "a tool for showcase ear tests"]
+    fn render_song() {
+        let (Ok(song), Ok(name), Ok(out)) = (
+            std::env::var("PVSYNTH_SONG"),
+            std::env::var("PVSYNTH_SONG_SOUND"),
+            std::env::var("PVSYNTH_SONG_OUT"),
+        ) else {
+            return;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds");
+        let params = PvParams::default();
+        let sound = factory().into_iter().find(|s| s.name == name).expect("no such sound");
+        let (_, analysis) = load(&dir.join(sound.sample.as_ref().unwrap()), sound.fft_size);
+        let mut engine = Engine::new();
+        engine.set_analysis(Box::new(analysis));
+        let p = |id: &str| plain(&sound, &params, id);
+        let loop_mode = [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot][p("loop_mode") as usize];
+        let mut hop = HopParams {
+            speed: p("speed"),
+            freeze: p("freeze") > 0.5,
+            transient_preserve: p("transient"),
+            noise_threshold: p("noise"),
+            incoherence: p("incoherence"),
+            drone_pitch: p("drone_pitch"),
+            fine: p("fine"),
+            formant: p("formant"),
+            gesture: false,
+            gesture_rate: 0.0,
+            spread: p("spread"),
+            unison: p("unison") as usize,
+            detune: p("detune"),
+            width: p("width"),
+            morph: 0.0,
+            morph_colour: false,
+            velocity_morph: 0.0,
+            morph_shift: 0.0,
+            loop_start: p("loop_start"),
+            loop_end: p("loop_end"),
+            loop_mode,
+            velocity_start: p("vel_start"),
+            velocity_smear: p("vel_smear"),
+            velocity_bright: p("vel_bright"),
+        };
+        let (attack, release) = std::env::var("PVSYNTH_SONG_ENV")
+            .ok()
+            .and_then(|t| {
+                let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                (v.len() == 2).then(|| (v[0], v[1]))
+            })
+            .unwrap_or((p("attack"), p("release")));
+        let env = EnvParams::from_ms(attack, release, RATE);
+        let gain = p("gain");
+        let root = p("root");
+        let start = (p("retrigger") > 0.5).then(|| p("position"));
+        // Events sorted by time: (seconds, on, note, velocity).
+        let mut events: Vec<(f32, bool, u8, f32)> = Vec::new();
+        for line in std::fs::read_to_string(song).unwrap().lines() {
+            let v: Vec<f32> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 4 {
+                events.push((v[0], true, v[2] as u8, v[3]));
+                events.push((v[1], false, v[2] as u8, 0.0));
+            }
+        }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Knob moves, and an optional gesture.
+        let mut moves: Vec<(String, f32, f32, f32, f32)> = Vec::new();
+        if let Ok(file) = std::env::var("PVSYNTH_SONG_MOVES") {
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                let n: Vec<f32> = w.iter().skip(1).filter_map(|x| x.parse().ok()).collect();
+                match (w.first(), n.len()) {
+                    (Some(&"gesture"), k) if k >= 3 => {
+                        let keys = &n[1..];
+                        let points: [f32; crate::gesture::PATH_POINTS] = std::array::from_fn(|i| {
+                            let x = i as f32 / (crate::gesture::PATH_POINTS - 1) as f32 * (keys.len() - 1) as f32;
+                            let j = (x as usize).min(keys.len() - 2);
+                            let f = x - j as f32;
+                            let f = f * f * (3.0 - 2.0 * f);
+                            keys[j] + (keys[j + 1] - keys[j]) * f
+                        });
+                        engine.set_path(&points);
+                        hop.gesture = true;
+                        hop.gesture_rate = 1.0 / (n[0] as f64 * RATE as f64);
+                    }
+                    (Some(id), 4) => moves.push((id.to_string(), n[0], n[1], n[2], n[3])),
+                    _ => {}
+                }
+            }
+        }
+        let mut position = f32::NAN;
+        let end = events.last().map_or(0.0, |e| e.0) + release / 1000.0 + 1.0;
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let mut next = 0;
+        let mut limit_gain = 1.0f32;
+        let lim_release = 1.0 - (-1.0 / (0.05 * RATE)).exp();
+        for i in 0..(end * RATE) as usize {
+            let t = i as f32 / RATE;
+            if i % 256 == 0 {
+                for (id, t0, t1, a, b) in &moves {
+                    if t < *t0 || t > *t1 + 256.0 / RATE {
+                        continue;
+                    }
+                    let f = ((t - t0) / (t1 - t0).max(1e-3)).clamp(0.0, 1.0);
+                    let f = f * f * (3.0 - 2.0 * f);
+                    let v = a + (b - a) * f;
+                    match id.as_str() {
+                        "position" => {
+                            if v != position {
+                                engine.seek(v);
+                                position = v;
+                            }
+                        }
+                        "speed" => hop.speed = v,
+                        "transient" => hop.transient_preserve = v,
+                        "noise" => hop.noise_threshold = v,
+                        "incoherence" => hop.incoherence = v,
+                        "formant" => hop.formant = v,
+                        "spread" => hop.spread = v,
+                        "freeze" => hop.freeze = v > 0.5,
+                        other => panic!("no move for {other}"),
+                    }
+                }
+            }
+            while next < events.len() && events[next].0 <= t {
+                let (_, on, note, vel) = events[next];
+                if on {
+                    engine.note_on(note, 0, None, vel, 2f32.powf((note as f32 - root) / 12.0), start, &hop);
+                } else {
+                    engine.note_off(note, 0, None);
+                }
+                next += 1;
+            }
+            let [l, r] = engine.next_frame(&hop, &env);
+            let (l, r) = crate::limit(&mut limit_gain, l * gain, r * gain, lim_release);
+            left.push(l);
+            right.push(r);
+        }
+        write_wav(Path::new(&out), &left, &right);
     }
 
     #[test]

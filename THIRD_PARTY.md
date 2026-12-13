@@ -18,3 +18,4 @@ The interface uses egui's bundled fonts:
 - emoji-icon-font: MIT
 
 These are the main components. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) lists every library compiled into the plugins, with the licence texts; `scripts/third-party-licenses.py` writes it. No proprietary graphics or font files are included.
+- Space Mono 400 (latin subset), by Colophon Foundry: SIL Open Font License 1.1. `assets/fonts/space-mono-latin-400-normal.ttf`, built into the editor for the SpaceKidLabs logo; licence in `licenses/OFL-1.1-SpaceMono.txt`.

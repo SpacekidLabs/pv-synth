@@ -1,8 +1,8 @@
 # PV Synth
 
-**A real-time phase vocoder instrument (VST3 / CLAP / AU) written in Rust.** Load a sample, scrub through it, freeze any moment into an endless drone, play it chromatically from MIDI or your computer keyboard, morph it into a second sample, and dial phase coherence from crisp to a smeared, PaulStretch-style wash.
+**A real-time phase vocoder instrument (VST3 / CLAP / AU) written in Rust.** Load a sample, scrub through it, freeze any moment into an endless drone, play it chromatically from MIDI, morph it into a second sample, and dial phase coherence from crisp to a smeared, PaulStretch-style wash.
 
-![PV Synth playing three notes from the computer keyboard](docs/screenshot-notes.png)
+![PV Synth playing three notes](docs/screenshot-notes.png)
 
 Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Synthesis With the Phase Vocoder"*. Most phase vocoders are offline time-stretchers; this one is built as a playable instrument.
 
@@ -17,13 +17,12 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
 - **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
-- **Sounds.** 31 factory sounds (pads, drones, keys, textures, metal, motion, bass, morph), and your own: a saved sound keeps its samples, so it never depends on the original files.
+- **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
-- **Play from your computer keyboard.** This works while you turn knobs: click anywhere in the plugin and the keyboard plays notes. Your DAW's Space and Cmd/Ctrl shortcuts keep working.
 - **Velocity** can move a note's start, smear it, change its brightness or morph it, in either direction.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
-- **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed.
+- **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed (the Mode parameter, from your DAW).
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
 
 | Frozen drone with smear | Drag and drop a sample |
@@ -51,24 +50,24 @@ It installs the three plugins and the factory sounds' samples, and nothing else:
 
 | Host | Format | Result |
 |---|---|---|
-| Ableton Live (macOS) | VST3 | Works: loading samples, save and reopen, automation, computer keyboard, NOTES and DRONE |
+| Ableton Live (macOS) | VST3 | Works: loading samples, save and reopen, automation, NOTES and DRONE |
 | `auval` (macOS) | AU | Passes Apple's Audio Unit validation |
 
 The AU hasn't been tried in Logic Pro or GarageBand yet, and the CLAP not in a CLAP host. Reports from other DAWs are welcome.
 
 ## Playing it
 
-1. **Load a sample.** Drop a file onto the window or click **Load sample…**. The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
-2. **Pick a mode.**
-   - **NOTES** (default): MIDI notes and the computer keyboard start voices, transposed relative to **Root**.
-   - **DRONE**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.
+1. **Load a sample.** Drop a file onto the window or click **Load sample…** (under the waveform). The audio itself is saved with your project, so it reopens even if the file moves or is deleted.
+2. **Play notes.** MIDI notes start voices, transposed relative to **Root**. (The Mode parameter, set from your DAW, switches to **Drone**: one voice plays continuously, at the sample's own pitch until you turn **Pitch**.)
 3. **Move through the sound.** Click or drag the waveform to set Position (the orange marker). Speed sets how fast the playhead travels, and **❄ Freeze** stops it while the sound keeps going.
 
-Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours.
+Or start from a sound: the browser in the header lists the factory sounds by category, and **Save current sound…** keeps yours. **Init**, at the top, clears everything: no sample, every control at its default.
+
+The window can be resized from its bottom-right corner. A new PV Synth opens at the size you last set; a saved project opens at its own.
 
 ### Morph
 
-1. Drop a second file onto the **B** strip under the waveform, or click **Load B…**. It's saved with the project like the first one.
+1. Drop a second file onto the **B** strip under the waveform. It's saved with the project like the first one.
 2. Turn **MORPH** from 0 % (only A) to 100 % (only B). B is read at the same relative point as A, so samples of different lengths line up, and it's moved to A's pitch.
 3. **BLEND** mixes both samples' partials under formants that glide from A's to B's. **COLOUR** keeps A's partials and movement and only takes on B's formants: A, sung through B.
 4. **VEL** lets harder notes (or, below zero, softer ones) morph further.
@@ -77,32 +76,21 @@ Or start from a sound: the browser in the header lists the factory sounds by cat
 
 ### Gestures
 
-1. Click **REC**, drag across the waveform and let go. The movement and its timing become the gesture, and the loop region is set to the stretch it covers.
-2. Play. Each note follows the gesture from its own start, and so does the drone. **GESTURE** switches it on and off.
+1. Click **⏺ REC GESTURE** (top right of the waveform), drag across the waveform and let go. The movement and its timing become the gesture, and the loop region is set to the stretch it covers.
+2. Play. Each note follows the gesture from its own start, and so does the drone. **PLAY GESTURE** switches it on and off, and the length beside it (SYNC beats or FREE seconds) sets how long one pass takes.
 3. Next to it, **FREE** or **SYNC** sets the length in seconds or in beats. The drone, and notes without Retrigger, stay on the host's beats while it plays.
 
 The gesture fills the loop region, so moving the region moves the gesture. Loop mode, Speed and Freeze work on it as well; Position doesn't, except while recording. It's saved with the project and drawn on the waveform, with time running downwards.
 
-### Computer keyboard
+### On-screen piano
 
-Click anywhere in the plugin window first so it has keyboard focus. The footer shows **KEYBOARD ON** when it does.
+PV Synth has no computer-keyboard mode of its own: every key goes to your DAW, so use the DAW's (for example Ableton's computer MIDI keyboard).
 
-| Keys | Action |
-|---|---|
-| `A S D F G H J K L ; '` | White keys, starting at C |
-| `W E` · `T Y U` · `O P` | Black keys (sharps) |
-| `Z` / `X` | Octave down / up |
-| `C` / `V` | Velocity down / up |
-
-Keys are read by physical position, so Shift, Caps Lock and non-US layouts don't matter. Space, the arrow keys and anything with Cmd or Ctrl are passed to your DAW, so transport and save shortcuts still work. Notes still held when the window loses focus or closes are released automatically.
-
-If your DAW has its own computer-keyboard MIDI mode (for example Ableton's), it may grab keys before the plugin does. Turn it off while playing PV Synth from the keyboard.
-
-You can also click or glide across the on-screen piano. Clicking lower on a key plays louder, and the velocity amounts work for both.
+You can also click or glide across the on-screen piano. Clicking lower on a key plays louder.
 
 ### Controls
 
-Every control is a host-automatable parameter. Knobs: drag up or down, hold **Shift** for fine control, scroll to nudge, double-click to reset.
+Every control is a host-automatable parameter. Knobs: drag up or down, hold **Shift** for fine control, scroll to nudge, double-click to reset. A knob shows its value while you hover or turn it.
 
 | Section | Control | What it does |
 |---|---|---|
@@ -114,20 +102,22 @@ Every control is a host-automatable parameter. Knobs: drag up or down, hold **Sh
 | **Phase** | Transients | How strong an onset must be to re-align phases. 0 = off, 100 % = every detected onset |
 | | Noise | Bins quieter than this fraction of the frame's loudest bin get random phase |
 | | Smear | Blend from a coherent phase vocoder (0 %) to fully randomised phase (100 %) |
-| **Voice** | Attack / Release | Note fade-in and fade-out |
+| **Voice** | Poly / Mono | Poly: every note its own voice. Mono: one voice; a note played while another is held moves it there without starting again, and letting go goes back to the note still held |
+| | Attack / Release | Note fade-in and fade-out |
+| | Glide | Time to slide from the last note to the new one (0 = jump), in Poly and Mono |
 | | Root | The note that plays the sample at its original pitch |
 | | Pitch | Drone mode, in place of Root: the drone's pitch in semitones from Root |
 | | Formant | Moves the spectral envelope up or down, for notes, drone and freeze. At 0 it stays where the sample has it |
-| | Fine | Fine tuning in cents, for notes and the drone. When a sample has a clear pitch, a suggestion appears next to it: click to set Root and Fine |
-| | Gain | Output level |
+| | Fine | Fine tuning in cents (±100), for notes and the drone. Hold **Shift** while turning Root (or Pitch in Drone mode) to change it; the knob then shows the cents |
+| | Gain | Output level. A safety limiter after it keeps the output under -0.3 dBFS, so it never clips |
 | **Unison** | 1–4 | Copies each note plays. 1 = off. Taken when a note starts |
 | | Detune | Cents between the outermost copies and the note, 0–50 |
 | | Width | How far apart the copies are panned, 0–100 % |
 | **B strip** | Morph | 0 % = sample A, 100 % = sample B |
 | | Blend / Colour | Blend both samples' partials, or colour A with B's formants |
 | | Vel | Velocity to Morph: harder notes morph further; below zero, softer ones do |
-| **Footer** | Pitch Bend | Pitch-bend range in semitones, for notes and the drone |
-| **Header** | Mode | NOTES or DRONE |
+| **Screen** | Bend | Pitch-bend range in semitones, for notes and the drone |
+| | Mode | NOTES or DRONE; a DAW parameter only, not in the window |
 | | FFT | 2048 (tighter in time) or 4096 (smoother, better for drones). Changing it re-analyses the sample |
 | **Velocity** | Start | Harder notes start later in the loop region; below zero, softer notes do. Needs Retrigger |
 | | Smear | Harder notes are more smeared; below zero, softer notes are |
@@ -185,7 +175,7 @@ src/
   stft.rs          window, FFT wrapper, phase wrapping
   loader.rs        audio decoding (symphonia) and resampling
   embed.rs         lossless storage of the sample in the project
-  editor.rs        egui editor: waveform, knobs, piano, computer keyboard, drag and drop
+  editor.rs        egui editor: waveform, knobs, piano, drag and drop
   editor/screenshots.rs  offscreen renderer that produces the README screenshots
   main.rs          optional standalone app
 vendor/egui-baseview/    egui-baseview with a small patch (see below)
@@ -198,8 +188,8 @@ xtask/                   nih-plug bundler
 
 `vendor/egui-baseview` is egui-baseview (the GUI library nih-plug uses for egui) with three small changes, marked `PVSYNTH patch`:
 - Forwards OS drag-and-drop to egui.
-- Takes keyboard focus when the editor is clicked.
-- Reports keys by physical position, and passes keys the editor doesn't use back to the host.
+- Takes keyboard focus when the editor is clicked (for typing a sound's name).
+- Passes every key back to the host unless a text field is being edited.
 
 It's wired in with a `[patch]` entry in `Cargo.toml`.
 

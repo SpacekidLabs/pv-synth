@@ -143,7 +143,7 @@ fn render_readme_screenshots() {
             voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
             hovered_file: None,
             focused: true,
-            sound: "Breath Pad",
+            sound: "Weather",
             browser: false,
         },
         Scene {
@@ -189,7 +189,7 @@ fn render_readme_screenshots() {
             voices: &[],
             hovered_file: None,
             focused: true,
-            sound: "Breath Pad",
+            sound: "Weather",
             browser: true,
         },
     ];
@@ -292,9 +292,7 @@ fn loaded_plugin() -> PvSynth {
 
 fn new_state() -> EditorState {
     EditorState {
-        octave: 4,
-        velocity: 0.8,
-        held_keys: Vec::new(),
+        saved_size: None,
         mouse_note: None,
         recording: Vec::new(),
         library: Library::load(),
@@ -362,26 +360,6 @@ fn a_drag_while_armed_becomes_the_gesture() {
     assert!((seconds - 0.6).abs() < 0.11 && (beats - 1.25).abs() < 0.26, "{seconds} s, {beats} beats");
     // The scrub was heard while it was recorded.
     assert!(sets.iter().any(|s| s.0 == params.position.as_ptr()));
-}
-
-#[test]
-fn clicking_the_suggestion_sets_root_and_fine() {
-    let plugin = loaded_plugin();
-    plugin.shared.info.lock().unwrap().pitch = Some(57.12);
-    let on_it = Pos2::new(700.0, 341.0);
-    let params = PvParams::default();
-    let sets = drag(&params, &plugin.shared, &mut new_state(), &[on_it]);
-    let root = params.root_note.preview_normalized(57);
-    let fine = params.fine.preview_normalized(-12.0);
-    assert!(sets == [(params.root_note.as_ptr(), root), (params.fine.as_ptr(), fine)], "{sets:?}");
-
-    // Nothing to click once they're set.
-    let params = PvParams::from_defaults(ParamDefaults {
-        root_note: 57,
-        fine_cents: -12.0,
-        ..Default::default()
-    });
-    assert!(drag(&params, &plugin.shared, &mut new_state(), &[on_it]).is_empty());
 }
 
 struct Canvas {
@@ -559,7 +537,7 @@ fn write_png(path: &Path, canvas: &Canvas) {
 #[test]
 #[ignore = "writes a PNG for the website"]
 fn render_site_screenshot() {
-    let name = std::env::var("PVSYNTH_SOUND").unwrap_or_else(|_| "Breath Pad".into());
+    let name = std::env::var("PVSYNTH_SOUND").unwrap_or_else(|_| "Weather".into());
     let sound = crate::library::factory().into_iter().find(|s| s.name == name).expect("a factory sound");
     let p = |id: &str, default: f32| sound.params.get(id).copied().unwrap_or(default);
     let d = ParamDefaults::default();
