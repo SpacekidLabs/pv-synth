@@ -1504,6 +1504,7 @@ fn pick_sound(
 }
 
 /// ‹ name › in the header. The name opens the browser.
+#[allow(clippy::too_many_arguments)]
 fn sound_picker(
     ui: &mut egui::Ui,
     setter: &ParamSetter,
