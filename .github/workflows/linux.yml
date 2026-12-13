@@ -1,0 +1,120 @@
+name: Linux
+
+# Builds the Linux (x86_64) VST3 + CLAP and checks the VST3 with pluginval.
+# The archive is kept as a download on the run's page (Actions → Linux → the run → Artifacts).
+# Pushes to main and linux-build also put it on the "linux-test" pre-release, whose download link works
+# without a GitHub account (for testers on spacekidlabs.com/beta).
+# Built on Ubuntu 22.04 so it runs on distros with glibc 2.35 or newer.
+
+on:
+  push:
+    branches: ["main", "linux-build"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the "linux-test" pre-release
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libjack-jackd2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-dri2-0-dev libxcb-icccm4-dev libxcursor-dev libxkbcommon-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev xvfb
+
+      - uses: dtolnay/rust-toolchain@1.96.1
+      - uses: Swatinem/rust-cache@v2
+
+      # Doesn't block the tester archive; a failure's output goes on the run's summary page.
+      - name: Test
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            { echo '### Tests failed on Linux'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error\[' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Build the VST3 and CLAP
+        run: |
+          cargo build --release --locked --lib
+          mkdir -p "dist/PV Synth.vst3/Contents/x86_64-linux"
+          cp target/release/libpvsynth.so "dist/PV Synth.vst3/Contents/x86_64-linux/PV Synth.so"
+          cp target/release/libpvsynth.so "dist/PV Synth.clap"
+
+      - name: Run pluginval on the VST3
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" \
+            "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_Linux.zip"
+          unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
+          chmod +x "$RUNNER_TEMP/pluginval/pluginval"
+          xvfb-run -a "$RUNNER_TEMP/pluginval/pluginval" \
+            --strictness-level 5 --skip-gui-tests --validate-in-process --timeout-ms 300000 \
+            --validate "$PWD/dist/PV Synth.vst3" 2>&1 | tee "$RUNNER_TEMP/pluginval.log" || {
+            { echo '### pluginval failed on Linux'; echo '```'; tail -80 "$RUNNER_TEMP/pluginval.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Make the archive
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          NAME="PV-Synth-$VERSION-linux-x64"
+          mkdir -p "target/pkg/$NAME"
+          cp -R "dist/PV Synth.vst3" "dist/PV Synth.clap" "target/pkg/$NAME/"
+          mkdir -p "target/pkg/$NAME/Sounds"
+          cp Sounds/*.flac "target/pkg/$NAME/Sounds/"
+          cat > "target/pkg/$NAME/INSTALL.txt" <<'EOF'
+          PV Synth for Linux (x86_64) - SpaceKidLabs
+
+          Copy the plugin you want into your plug-in folder, and the Sounds folder for the
+          factory sounds, then rescan plug-ins in your DAW:
+
+            PV Synth.vst3  ->  ~/.vst3/
+            PV Synth.clap  ->  ~/.clap/
+            Sounds         ->  ~/.local/share/SpaceKidLabs/PV Synth/Sounds
+
+          For example:
+            mkdir -p ~/.vst3 ~/.clap ~/.local/share/SpaceKidLabs/PV\ Synth
+            cp -r "PV Synth.vst3" ~/.vst3/
+            cp "PV Synth.clap" ~/.clap/
+            cp -r Sounds ~/.local/share/SpaceKidLabs/PV\ Synth/
+
+          Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later), X11 or XWayland.
+          EOF
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          # No version in the archive's name, so links to it (spacekidlabs.com/beta) survive a version bump.
+          (cd target/pkg && tar -czf "PV-Synth-linux-x64.tar.gz" "$NAME")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: target/pkg/${{ env.NAME }}
+          if-no-files-found: error
+
+      - name: Put the archive on the linux-test pre-release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/linux-build'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linux-test
+          name: Linux test build
+          prerelease: true
+          body: "Untested Linux (x86_64) build for testers, rebuilt on every change. Not a release yet. Unpack it and follow INSTALL.txt."
+          files: target/pkg/PV-Synth-linux-x64.tar.gz
+          fail_on_unmatched_files: true
