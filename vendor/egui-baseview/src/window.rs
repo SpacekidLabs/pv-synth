@@ -92,6 +92,8 @@ where
     pointer_zoom: f32,
     /// A press sent for a click Live kept for itself (macOS patch); released once the button is up.
     first_click_down: bool,
+    /// The AppKit click number of the last real press or release (Cubase patch).
+    last_real_click: Option<isize>,
     current_cursor_icon: baseview::MouseCursor,
 
     renderer: Renderer,
@@ -198,6 +200,7 @@ where
             pointer_pos_in_window: None,
             pointer_zoom: 1.0,
             first_click_down: false,
+            last_real_click: None,
             current_cursor_icon: baseview::MouseCursor::Default,
 
             renderer,
@@ -482,6 +485,10 @@ where
                     self.update_modifiers(modifiers);
                     // A real press: the patched first click (if any) is over.
                     self.first_click_down = false;
+                    #[cfg(target_os = "macos")]
+                    if let Some(n) = crate::macos_first_click::current_click(window) {
+                        self.last_real_click = Some(n);
+                    }
                     // PVSYNTH patch: clicking anywhere in the editor takes keyboard focus, so
                     // keys go to the plugin while its controls are being used.
                     if !window.has_focus() {
@@ -501,6 +508,12 @@ where
                 }
                 baseview::MouseEvent::ButtonReleased { button, modifiers } => {
                     self.update_modifiers(modifiers);
+                    // A real release: no made-up release may follow it.
+                    self.first_click_down = false;
+                    #[cfg(target_os = "macos")]
+                    if let Some(n) = crate::macos_first_click::current_click(window) {
+                        self.last_real_click = Some(n);
+                    }
 
                     if let Some(pos) = self.pointer_pos_in_points {
                         if let Some(button) = crate::translate::translate_mouse_button(*button) {
@@ -699,8 +712,17 @@ where
                         .events
                         .push(egui::Event::WindowFocused(true));
                     #[cfg(target_os = "macos")]
-                    if !self.first_click_down && crate::macos_first_click::focused_by_click(window) {
+                    let click = crate::macos_first_click::current_click(window);
+                    #[cfg(target_os = "macos")]
+                    if let Some(click) = click.filter(|_| {
+                        crate::macos_first_click::should_fake_press(
+                            click,
+                            self.first_click_down,
+                            self.last_real_click,
+                        )
+                    }) {
                         if let Some(pos) = self.pointer_pos_in_points {
+                            self.last_real_click = Some(click);
                             self.first_click_down = true;
                             self.egui_input.events.push(egui::Event::PointerButton {
                                 pos,
