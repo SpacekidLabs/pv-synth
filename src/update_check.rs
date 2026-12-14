@@ -3,12 +3,14 @@
 //! The same file lives in BIRD, GENDY and PV Synth; change it in all three.
 //!
 //! When the editor first draws, a background thread asks
-//! `https://spacekidlabs.com/api/update/<slug>` for the latest release, at most
-//! once a day (the answer is kept in `updates.json` in the plugin's settings
-//! folder). If it is newer than this build, a small banner at the bottom of the
-//! window links to the GitHub release page (on Windows, to the Windows zip on
-//! the windows-test pre-release). Nothing runs on the audio thread,
-//! and when the site can't be reached nothing is shown.
+//! `https://spacekidlabs.com/api/update/<slug>?v=<installed>&os=<macos|windows|linux>`
+//! for the latest version for this OS, at most once a day (the answer is kept in
+//! `updates.json` in the plugin's settings folder, with the OS it was for). If it
+//! is newer than this build, a small banner at the bottom of the window links to
+//! where the site says to get it: the GitHub release page on macOS, the
+//! windows-test / linux-test archive on Windows and Linux (website#239). When the
+//! site has no build for this OS, or can't be reached, nothing is shown. Nothing
+//! runs on the audio thread.
 //!
 //! The request goes through the system's `curl` (built into macOS and
 //! Windows 10+), so the plugin carries no HTTP or TLS code of its own.
@@ -26,6 +28,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://spacekidlabs.com/api/update/";
 const DAY: u64 = 24 * 60 * 60;
+
+/// Sent as `os=`, so the site answers with the build for this OS.
+const OS: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(windows) {
+    "windows"
+} else {
+    "linux"
+};
 
 /// Banner colours, so each plugin can match its own look.
 #[derive(Clone, Copy)]
@@ -139,11 +150,19 @@ impl UpdateCheck {
                 if s.off && !testing {
                     return;
                 }
+                // An answer cached for another OS (or by a version that didn't say) may be a
+                // Mac release: ask again.
+                if s.os.as_deref() != Some(OS) {
+                    s.latest = None;
+                    s.url = None;
+                    s.last_check = 0;
+                }
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                if testing || now.saturating_sub(s.last_check) >= DAY || s.latest.is_none() {
-                    if let Some((latest, url)) = fetch(slug) {
-                        s.latest = Some(latest);
-                        s.url = Some(url);
+                if testing || now.saturating_sub(s.last_check) >= DAY {
+                    if let Some(answer) = fetch(slug, current) {
+                        // None: the site has nothing for this OS. Kept, so it isn't asked again today.
+                        (s.latest, s.url) = answer.unzip();
+                        s.os = Some(OS.to_owned());
                         s.last_check = now;
                         s.save(file.as_ref());
                     }
@@ -192,6 +211,8 @@ struct Settings {
     url: Option<String>,
     skipped: Option<String>,
     off: bool,
+    /// The OS `latest` and `url` are for; None in files from before website#239.
+    os: Option<String>,
 }
 
 impl Settings {
@@ -209,6 +230,7 @@ impl Settings {
             url: text("url").filter(|u| u.starts_with("https://")),
             skipped: text("skipped"),
             off: v.get("off").and_then(|x| x.as_bool()).unwrap_or(false),
+            os: text("os"),
         }
     }
 
@@ -223,6 +245,7 @@ impl Settings {
             "url": self.url,
             "skipped": self.skipped,
             "off": self.off,
+            "os": self.os,
         });
         let _ = std::fs::write(file, v.to_string());
     }
@@ -242,26 +265,33 @@ fn settings_file(name: &str) -> Option<PathBuf> {
     base.map(|b| b.join("SpaceKidLabs").join(name).join("updates.json"))
 }
 
-/// The latest version and where to get it, or `None` when the site can't be
-/// reached or answers something unexpected. On Windows that is the Windows zip,
-/// when the site knows one; elsewhere the release page.
-fn fetch(slug: &str) -> Option<(String, String)> {
+/// The site's answer for this OS: `Some(Some((latest, url)))`, `Some(None)` when it has
+/// no build for this OS (`latest` or `url` null), `None` when it can't be reached or
+/// answers something unexpected.
+fn fetch(slug: &str, current: &str) -> Option<Option<(String, String)>> {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    cmd.args(["-fsSL", "--max-time", "10", &format!("{API}{slug}")]);
+    cmd.args(["-fsSL", "--max-time", "10", &request_url(slug, current)]);
     hide_window(&mut cmd);
     let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(parse_answer(&v))
+}
+
+fn request_url(slug: &str, current: &str) -> String {
+    // A version is digits and dots (maybe a -suffix); keep the URL plain whatever it holds.
+    let v: String = current.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).collect();
+    format!("{API}{slug}?v={v}&os={OS}")
+}
+
+/// `latest` and `url` as the site gave them (it picked the build for our OS). None when
+/// either is missing or null, or the URL isn't one of ours on GitHub.
+fn parse_answer(v: &serde_json::Value) -> Option<(String, String)> {
     let latest = v.get("latest")?.as_str()?.to_owned();
-    let page = v.get("url")?.as_str()?.to_owned();
-    let windows = v.get("windows").and_then(|w| w.as_str()).map(str::to_owned);
-    let url = match windows {
-        Some(zip) if cfg!(windows) => zip,
-        _ => page,
-    };
-    // Only ever open a GitHub release page of ours.
+    let url = v.get("url")?.as_str()?.to_owned();
+    // Only ever open a GitHub page or download of ours.
     if !url.starts_with("https://github.com/SpacekidLabs/") {
         return None;
     }
@@ -298,7 +328,29 @@ fn hide_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, parse_answer, request_url, OS};
+    use serde_json::json;
+
+    #[test]
+    fn asks_for_this_os() {
+        assert_eq!(
+            request_url("pv-synth", "0.3.2"),
+            format!("https://spacekidlabs.com/api/update/pv-synth?v=0.3.2&os={OS}")
+        );
+    }
+
+    #[test]
+    fn uses_the_answer_as_is() {
+        let zip = "https://github.com/SpacekidLabs/pv-synth/releases/download/linux-test/PV-Synth-linux-x64.tar.gz";
+        assert_eq!(
+            parse_answer(&json!({"latest": "0.3.3", "url": zip, "newer": true})),
+            Some(("0.3.3".into(), zip.into()))
+        );
+        // No build for this OS: no banner.
+        assert_eq!(parse_answer(&json!({"latest": null, "url": null, "newer": false})), None);
+        assert_eq!(parse_answer(&json!({"latest": "0.3.3"})), None);
+        assert_eq!(parse_answer(&json!({"latest": "0.3.3", "url": "https://example.com/x"})), None);
+    }
 
     #[test]
     fn compares_versions_as_numbers() {
