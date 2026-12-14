@@ -11,13 +11,14 @@
 #
 # Usage: scripts/make-pkg.sh [--skip-build]
 #
-# The plugins keep nih-plug's ad-hoc signature; the package is unsigned until
-# there is a Developer ID to sign and notarize with. Files installed from a .pkg
-# don't get the download quarantine flag, so DAWs load them without per-plugin
-# warnings.
+# Signing (scripts/sign.sh): with the Developer ID certificates in the keychain, the plugins and the
+# package are signed, and the package is notarized and stapled, so macOS opens it without warnings.
+# SKL_NO_NOTARIZE=1 signs without notarizing (quick tests); SKL_UNSIGNED=1 is the old ad-hoc build.
+# Files installed from a .pkg don't get the download quarantine flag either way.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/sign.sh
 
 NAME="PV Synth"
 PKG_ID="com.spacekidlabs.pvsynth"
@@ -59,7 +60,7 @@ for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Au
   mkdir -p "$bundle/Contents/Resources"
   cp LICENSE THIRD_PARTY_LICENSES.txt "$bundle/Contents/Resources/"
   xattr -cr "$bundle"
-  codesign --force --deep --sign - "$bundle" >/dev/null
+  skl_sign_bundle "$bundle"
 
   for text in LICENSE THIRD_PARTY_LICENSES.txt; do
     cmp -s "$text" "$bundle/Contents/Resources/$text" || { echo "error: $bundle has no current $text" >&2; exit 1; }
@@ -131,6 +132,7 @@ cat > "$OUT_DIR/distribution.xml" <<EOF
 EOF
 
 productbuild \
+  ${SKL_PKG_SIGN[@]+"${SKL_PKG_SIGN[@]}"} \
   --distribution "$OUT_DIR/distribution.xml" \
   --resources "$RES" \
   --package-path "$OUT_DIR" \
@@ -139,4 +141,5 @@ productbuild \
   "$OUT_DIR/$PKG_NAME" >/dev/null
 
 rm -rf "$STAGE" "$RES" "$OUT_DIR/plugins.pkg" "$OUT_DIR/components.plist" "$OUT_DIR/distribution.xml"
+skl_notarize "$OUT_DIR/$PKG_NAME"
 echo "Created $OUT_DIR/$PKG_NAME"
