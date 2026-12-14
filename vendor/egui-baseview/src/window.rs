@@ -546,7 +546,10 @@ where
                         self.last_real_click = Some(n);
                     }
                     // PVSYNTH patch: clicking anywhere in the editor takes keyboard focus, so
-                    // keys go to the plugin while its controls are being used.
+                    // keys go to the plugin while its controls are being used. Not on Linux:
+                    // baseview's X11 `has_focus()`/`focus()` are `unimplemented!()`, so the first
+                    // click panicked the window's thread and left it black (pv-synth#34).
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
                     if !window.has_focus() {
                         window.focus();
                     }

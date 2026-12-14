@@ -2732,6 +2732,7 @@ dependencies = [
  "cc",
  "clap-wrapper",
  "dispatch2",
+ "libc",
  "nih_plug",
  "nih_plug_egui",
  "png",

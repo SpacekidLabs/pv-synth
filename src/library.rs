@@ -58,6 +58,9 @@ fn is_empty_path(p: &gesture::Path) -> bool {
 /// Factory sounds first (in the list's order), then the user's (by name).
 pub struct Library {
     pub sounds: Vec<Entry>,
+    /// When no factory sample was found: the folders that were searched (to tell the user).
+    /// Empty when the factory sounds are there.
+    pub factory_missing: Vec<PathBuf>,
 }
 
 pub struct Entry {
@@ -74,13 +77,30 @@ impl Entry {
 
 impl Library {
     pub fn load() -> Self {
+        Self::build(factory(), &factory_dirs(), user_sounds())
+    }
+
+    /// Init, the factory sounds whose samples are in one of `dirs`, then `user`. A factory sound
+    /// without its sample isn't listed (picking it could only fail); when none is found the
+    /// library says where it looked (pv-synth#34).
+    fn build(factory: Vec<Sound>, dirs: &[PathBuf], user: Vec<Entry>) -> Self {
+        let installed = |name: &String| dirs.iter().any(|d| d.join(name).is_file());
+        let found: Vec<Sound> =
+            factory.into_iter().filter(|s| s.sample.iter().chain(&s.sample_b).all(installed)).collect();
+        let factory_missing = if found.is_empty() {
+            // The source tree is only there for a build made from it: not worth showing.
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+            dirs.iter().filter(|d| !d.starts_with(source)).cloned().collect()
+        } else {
+            Vec::new()
+        };
         // Init first: no sample, every control at its default.
         let mut sounds: Vec<Entry> = std::iter::once(init_sound())
-            .chain(factory())
+            .chain(found)
             .map(|sound| Entry { sound, file: None })
             .collect();
-        sounds.extend(user_sounds());
-        Self { sounds }
+        sounds.extend(user);
+        Self { sounds, factory_missing }
     }
 
     pub fn index_of(&self, name: &str) -> Option<usize> {
@@ -112,9 +132,10 @@ pub fn factory() -> Vec<Sound> {
 }
 
 fn user_sounds() -> Vec<Entry> {
-    let Some(dir) = user_dir() else { return Vec::new() };
-    let Ok(read) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut out: Vec<Entry> = read
+    let mut out: Vec<Entry> = user_dirs()
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(USER_EXTENSION))
         .filter_map(|p| {
@@ -125,37 +146,103 @@ fn user_sounds() -> Vec<Entry> {
         })
         .collect();
     out.sort_by_key(|e| e.sound.name.to_lowercase());
+    // The same name in both folders (see `user_dirs`): the first one, from the folder saved to.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|e| seen.insert(e.sound.name.clone()));
     out
+}
+
+/// The folder inside `SpaceKidLabs/PV Synth` that holds the factory samples.
+const SOUNDS: &str = "Sounds";
+
+/// An environment variable holding a path, if it's set and absolute (XDG says to ignore
+/// relative ones; an empty one means unset).
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// Where the installer puts the factory samples, most likely first.
 pub fn factory_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(dir) = std::env::var("PVSYNTH_SOUNDS") {
+    if let Some(dir) = std::env::var_os("PVSYNTH_SOUNDS").filter(|d| !d.is_empty()) {
         dirs.push(PathBuf::from(dir));
     }
+    let ours = |base: PathBuf| base.join("SpaceKidLabs").join("PV Synth").join(SOUNDS);
     #[cfg(target_os = "macos")]
     {
-        dirs.push(PathBuf::from("/Library/Application Support/SpaceKidLabs/PV Synth/Sounds"));
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join("Library/Application Support/SpaceKidLabs/PV Synth/Sounds"));
+        dirs.push(ours(PathBuf::from("/Library/Application Support")));
+        if let Some(home) = env_dir("HOME") {
+            dirs.push(ours(home.join("Library/Application Support")));
         }
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(data) = std::env::var_os("PROGRAMDATA") {
-            dirs.push(PathBuf::from(data).join("SpaceKidLabs").join("PV Synth").join("Sounds"));
+        // ProgramData is where INSTALL.txt says; it's never moved by OneDrive. The fallback is
+        // its usual place, for a host started without the variable.
+        dirs.push(ours(env_dir("PROGRAMDATA").unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))));
+        if let Some(appdata) = env_dir("APPDATA") {
+            dirs.push(ours(appdata));
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/share/SpaceKidLabs/PV Synth/Sounds"));
+        // In a Flatpak host XDG_DATA_HOME is the app's own ~/.var/app/<id>/data (pv-synth#35).
+        if let Some(data) = env_dir("XDG_DATA_HOME") {
+            dirs.push(ours(data));
+        }
+        if let Some(home) = env_dir("HOME") {
+            dirs.push(ours(home.join(".local/share")));
         }
     }
+    // Inside the plugin's own bundle: a host can always read the plugin it loaded, sandboxed
+    // or not. The Linux archive ships the samples in PV Synth.vst3/Contents/Resources/Sounds.
+    #[cfg(unix)]
+    for binary in own_binary() {
+        if let Some(contents) = binary.parent().and_then(Path::parent) {
+            let dir = contents.join("Resources").join(SOUNDS);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // The CLAP is a single file on Linux: it uses the samples in the VST3 next door.
+        let in_vst3 = |base: PathBuf| base.join("PV Synth.vst3/Contents/Resources").join(SOUNDS);
+        if let Some(home) = env_dir("HOME") {
+            dirs.push(in_vst3(home.join(".vst3")));
+        }
+        dirs.push(in_vst3(PathBuf::from("/usr/lib/vst3")));
+        dirs.push(in_vst3(PathBuf::from("/usr/local/lib/vst3")));
+        dirs.push(ours(PathBuf::from("/usr/share")));
+        dirs.push(PathBuf::from("/opt/SpaceKidLabs/PV Synth").join(SOUNDS));
+    }
     // A build run from the source tree.
-    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Sounds"));
+    dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SOUNDS));
     dirs
+}
+
+/// The file this code was loaded from (the plugin's .so / Mach-O inside its bundle), as the
+/// dynamic loader has it, and its real path if that's a symlink. `current_exe` would be the host.
+#[cfg(unix)]
+fn own_binary() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: dladdr only reads the address and fills `info`; dli_fname, when set, is a
+    // NUL-terminated string owned by the loader that lives as long as the library.
+    let path = unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(own_binary as *const libc::c_void, &mut info) == 0 || info.dli_fname.is_null() {
+            return Vec::new();
+        }
+        PathBuf::from(std::ffi::OsStr::from_bytes(std::ffi::CStr::from_ptr(info.dli_fname).to_bytes()))
+    };
+    let mut out = vec![path.clone()];
+    if let Ok(real) = path.canonicalize() {
+        if real != path {
+            out.push(real);
+        }
+    }
+    out
 }
 
 pub fn find_factory_sample(name: &str) -> Option<PathBuf> {
@@ -164,13 +251,28 @@ pub fn find_factory_sample(name: &str) -> Option<PathBuf> {
 
 /// Where the user's own sounds are saved.
 pub fn user_dir() -> Option<PathBuf> {
+    user_dirs().into_iter().next()
+}
+
+/// Where user sounds are read from: the folder they're saved to first. On Linux also
+/// ~/.local/share when XDG_DATA_HOME points elsewhere (a Flatpak host, pv-synth#35), where
+/// 0.3.2 and older saved them.
+fn user_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    let bases: Vec<PathBuf> = env_dir("HOME").map(|h| h.join("Library/Application Support")).into_iter().collect();
     #[cfg(target_os = "windows")]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    let bases: Vec<PathBuf> = env_dir("APPDATA")
+        .or_else(|| env_dir("USERPROFILE").map(|p| p.join("AppData").join("Roaming")))
+        .into_iter()
+        .collect();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"));
-    base.map(|b| b.join("SpaceKidLabs").join("PV Synth").join("User Sounds"))
+    let bases: Vec<PathBuf> = {
+        let home = env_dir("HOME").map(|h| h.join(".local/share"));
+        let mut b: Vec<PathBuf> = env_dir("XDG_DATA_HOME").into_iter().chain(home).collect();
+        b.dedup();
+        b
+    };
+    bases.into_iter().map(|b| b.join("SpaceKidLabs").join("PV Synth").join("User Sounds")).collect()
 }
 
 /// Set every parameter, the gesture and the sample from `sound`. The sample loads in the
@@ -330,6 +432,47 @@ mod tests {
                 assert!(ids.contains(id), "{}: unknown parameter {id}", s.name);
             }
         }
+    }
+
+    /// pv-synth#34: no factory samples anywhere. The library still opens: Init, the user's
+    /// sounds, and the folders it looked in.
+    #[test]
+    fn library_without_factory_samples() {
+        let empty = std::env::temp_dir().join(format!("pvsynth-no-sounds-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let dirs = vec![empty.clone()];
+
+        let lib = Library::build(factory(), &dirs, Vec::new());
+        assert_eq!(lib.sounds.len(), 1, "only Init");
+        assert_eq!(lib.sounds[0].sound.name, INIT);
+        assert!(lib.categories().is_empty());
+        assert_eq!(lib.factory_missing, dirs);
+
+        let mut mine = init_sound();
+        mine.name = "Mine".into();
+        mine.category = USER_CATEGORY.into();
+        let user = vec![Entry { sound: mine, file: Some(empty.join("Mine.pvsound")) }];
+        let lib = Library::build(factory(), &dirs, user);
+        assert_eq!(lib.sounds.len(), 2);
+        assert_eq!(lib.categories(), vec![USER_CATEGORY.to_string()]);
+        assert_eq!(lib.index_of("Mine"), Some(1));
+        let _ = std::fs::remove_dir(&empty);
+    }
+
+    /// The factory folder inside the plugin's bundle comes from the loaded file's own path.
+    #[cfg(unix)]
+    #[test]
+    fn finds_its_own_binary() {
+        let found = own_binary();
+        assert!(found.first().is_some_and(|p| p.is_file()), "{found:?}");
+    }
+
+    #[test]
+    fn library_with_factory_samples() {
+        let dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("Sounds")];
+        let lib = Library::build(factory(), &dirs, Vec::new());
+        assert_eq!(lib.sounds.len(), 1 + factory().len());
+        assert!(lib.factory_missing.is_empty());
     }
 
     #[test]

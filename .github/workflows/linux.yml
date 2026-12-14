@@ -78,23 +78,35 @@ jobs:
           NAME="PV-Synth-$VERSION-linux-x64"
           mkdir -p "target/pkg/$NAME"
           cp -R "dist/PV Synth.vst3" "dist/PV Synth.clap" "target/pkg/$NAME/"
-          mkdir -p "target/pkg/$NAME/Sounds"
-          cp Sounds/*.flac "target/pkg/$NAME/Sounds/"
+          # The factory sounds go inside the VST3 bundle: a sandboxed (Flatpak) DAW can always read
+          # the plugin it loads, and the CLAP looks there too (pv-synth#35).
+          SOUNDS="target/pkg/$NAME/PV Synth.vst3/Contents/Resources/Sounds"
+          mkdir -p "$SOUNDS"
+          cp Sounds/*.flac "$SOUNDS/"
           cat > "target/pkg/$NAME/INSTALL.txt" <<'EOF'
           PV Synth for Linux (x86_64) - SpaceKidLabs
 
-          Copy the plugin you want into your plug-in folder, and the Sounds folder for the
-          factory sounds, then rescan plug-ins in your DAW:
+          Copy the plugins into your plug-in folders, then rescan plug-ins in your DAW:
 
             PV Synth.vst3  ->  ~/.vst3/
             PV Synth.clap  ->  ~/.clap/
-            Sounds         ->  ~/.local/share/SpaceKidLabs/PV Synth/Sounds
 
           For example:
-            mkdir -p ~/.vst3 ~/.clap ~/.local/share/SpaceKidLabs/PV\ Synth
+            mkdir -p ~/.vst3 ~/.clap
             cp -r "PV Synth.vst3" ~/.vst3/
             cp "PV Synth.clap" ~/.clap/
-            cp -r Sounds ~/.local/share/SpaceKidLabs/PV\ Synth/
+
+          The factory sounds are inside PV Synth.vst3 (Contents/Resources/Sounds). Copy the
+          VST3 even if you only use the CLAP: the CLAP finds its sounds in ~/.vst3/PV Synth.vst3.
+          (A Sounds folder in ~/.local/share/SpaceKidLabs/PV Synth/ from an older build works too.)
+
+          Flatpak DAWs (for example Bitwig from Flathub): the DAW only sees the folders it is
+          allowed to. If PV Synth says the factory sounds weren't found, give it access, then
+          restart the DAW:
+            flatpak override --user --filesystem=~/.vst3:ro com.bitwig.BitwigStudio
+            flatpak override --user --filesystem=~/.local/share/SpaceKidLabs com.bitwig.BitwigStudio
+          (Use your DAW's app id: flatpak list --app.) Your own saved sounds then go in the
+          DAW's own folder, ~/.var/app/<app id>/data/SpaceKidLabs/PV Synth/User Sounds.
 
           Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later), X11 or XWayland.
           EOF

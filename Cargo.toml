@@ -36,6 +36,10 @@ serde_json = "1"
 base64 = "0.22"
 rfd = "0.15"
 
+[target.'cfg(unix)'.dependencies]
+# dladdr: finds the plugin's own file, for the factory sounds inside its bundle (pv-synth#35).
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
 # The AU (Audio Unit): adds an AUv2 entry point that wraps this library's own

@@ -1536,16 +1536,16 @@ fn sound_picker(
         };
         let step = |by: isize| -> usize {
             match current {
-                Some(i) => (i as isize + by).rem_euclid(count as isize) as usize,
+                Some(i) => (i as isize + by).rem_euclid(count.max(1) as isize) as usize,
                 None if by > 0 => 0,
-                None => count - 1,
+                None => count.saturating_sub(1),
             }
         };
         if arrow(ui, "‹", "Previous sound") {
             pick_sound(step(-1), setter, params, shared, load, st);
         }
-        let (category, shown) = match current {
-            Some(i) => (st.library.sounds[i].sound.category.clone(), name.clone()),
+        let (category, shown) = match current.and_then(|i| st.library.sounds.get(i)) {
+            Some(entry) => (entry.sound.category.clone(), name.clone()),
             None if name.is_empty() => (String::new(), "No sound — pick one".to_string()),
             None => (String::new(), name.clone()),
         };
@@ -1685,7 +1685,7 @@ fn browser_contents(
             ui.label(RichText::new("Nothing here yet.").color(DIM));
         }
         for i in shown {
-            let entry = &st.library.sounds[i];
+            let Some(entry) = st.library.sounds.get(i) else { continue };
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
             let painter = ui.painter();
@@ -1733,6 +1733,23 @@ fn browser_contents(
         if pick_sound(i, setter, params, shared, load, st) {
             st.browser.open = false;
         }
+    }
+
+    // No factory samples found (pv-synth#34/#35): say where we looked; a file still loads.
+    if !st.library.factory_missing.is_empty() {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("The factory sounds weren't found. PV Synth looked in:").size(11.5).color(WARM),
+        );
+        for dir in &st.library.factory_missing {
+            ui.label(RichText::new(dir.display().to_string()).monospace().size(10.0).color(DIM));
+        }
+        ui.label(RichText::new("Reinstall PV Synth (Linux and Windows: see INSTALL.txt) to get them back.").size(11.0).color(FAINT));
+    }
+    ui.add_space(8.0);
+    if screen_button(ui, "LOAD A FILE…", false).on_hover_text("Load your own sample").clicked() {
+        open_dialog(ui.ctx(), false);
+        st.browser.open = false;
     }
 
     // Saving.
