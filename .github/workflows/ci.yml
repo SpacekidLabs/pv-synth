@@ -27,8 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Test the egui-baseview patches (macOS mouse: Live + Cubase)
+      - name: "Test the egui-baseview patches (macOS mouse: Live + Cubase)"
         run: cargo test --locked -p egui-baseview
-      - name: Test the nih_plug_egui patch (one-click edits held open for the host)
+      - name: "Test the nih_plug_egui patch (one-click edits held open for the host)"
         run: cargo test --locked -p nih_plug_egui
       - run: cargo xtask bundle pvsynth --release
