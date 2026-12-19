@@ -1,0 +1,9 @@
+Copied from MULTI 8d33600 (MULTI 0.0.18: its engine-patches already applied). Source plugins:
+Only the four free effects are kept (2026-12-18): MULTI's paid effects stay out of the open synths.
+
+odd-diode a2edc25
+chorus 6b71d81
+reverb bec1fc0
+delay f6b99d4
+ALIAS change (2026-12-17): diode/src/engine.rs set_trim, the auto-gain glide from odd-diode 951d9b3 (ODD DIODE 0.0.3); fx.rs calls it. Checked: odd-diode's other changes since a2edc25 are MULTI's own speed-ups/auto-gain (already here) or its own controls.
+phaser 18abf42 (copied from MULTI 234b730 / 0.0.38 on 2026-12-18, where PHASER is the fifth free effect)

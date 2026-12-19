@@ -45,6 +45,12 @@ pub struct Sound {
     pub params: BTreeMap<String, f32>,
     #[serde(default, skip_serializing_if = "is_empty_path")]
     pub gesture: gesture::Path,
+    #[serde(default, skip_serializing_if = "is_empty_slots")]
+    pub fx_slots: [u8; crate::fx::SLOTS],
+}
+
+fn is_empty_slots(s: &[u8; crate::fx::SLOTS]) -> bool {
+    s.iter().all(|&v| v == 0)
 }
 
 fn default_fft() -> usize {
@@ -323,6 +329,7 @@ pub fn apply(
 
     *params.gesture_path.write().unwrap() = sound.gesture.clone();
     shared.publish_path(&sound.gesture);
+    *params.fx_slots.write().unwrap() = crate::fx::clean_slots(sound.fx_slots);
     *params.sound_name.write().unwrap() = sound.name.clone();
 
     // B loads after A (whichever way A loads), from what's set here.
@@ -388,6 +395,7 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
         fft_size: sample.fft_size,
         params: values,
         gesture: params.gesture_path.read().unwrap().clone(),
+        fx_slots: crate::fx::clean_slots(*params.fx_slots.read().unwrap()),
     })
 }
 

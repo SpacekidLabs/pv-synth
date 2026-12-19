@@ -41,7 +41,7 @@ pub fn zoom_for(window_width: u32) -> f32 {
 
 /// The window size for a wanted width, in the editor's shape and within the limits.
 /// Bump the hidden Edits parameter so the host knows the project changed (pv-synth#27).
-fn mark_edited(setter: &ParamSetter, params: &PvParams) {
+pub(crate) fn mark_edited(setter: &ParamSetter, params: &PvParams) {
     let next = (params.edits.value() + 1) % 1_000_000;
     setter.begin_set_parameter(&params.edits);
     setter.set_parameter(&params.edits, next);
@@ -190,6 +190,13 @@ fn resize_corner(ctx: &egui::Context, state: &EguiState) {
         });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Synth,
+    Fx,
+}
+
 /// GUI-thread state that lives as long as the editor.
 pub struct EditorState {
     mouse_note: Option<u8>,
@@ -199,6 +206,8 @@ pub struct EditorState {
     browser: Browser,
     /// The window size last written to window.txt.
     saved_size: Option<(u32, u32)>,
+    tab: Tab,
+    fx_ui: crate::fx_page::FxUiState,
 }
 
 /// The sound browser's state.
@@ -226,6 +235,8 @@ pub fn create(
         recording: Vec::new(),
         library: Library::load(),
         browser: Browser::default(),
+        tab: Tab::Synth,
+        fx_ui: crate::fx_page::FxUiState::default(),
     };
     shared.gesture_armed.store(false, Ordering::Relaxed);
     let window = params.editor_state.clone();
@@ -331,23 +342,38 @@ fn draw(
         .show(ctx, |ui| {
             header(ui, setter, params, shared, load, st);
             ui.add_space(6.0);
-            egui::Frame::new()
-                .fill(SCREEN)
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    waveform(ui, setter, params, shared, st);
-                    sample_b(ui, setter, params, shared, load);
-                });
-            ui.add_space(8.0);
-            controls(ui, setter, params);
+            match st.tab {
+                Tab::Synth => {
+                    egui::Frame::new()
+                        .fill(SCREEN)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            waveform(ui, setter, params, shared, st);
+                            sample_b(ui, setter, params, shared, load);
+                        });
+                    ui.add_space(8.0);
+                    controls(ui, setter, params);
+                }
+                Tab::Fx => {
+                    crate::fx_page::draw(ui, setter, params, &mut st.fx_ui);
+                }
+            }
             ui.add_space(8.0);
             piano(ui, params, shared, st);
         });
 
     browser(ctx, setter, params, shared, load, st);
     drop_overlay(ctx);
-    ctx.request_repaint();
+    // Only repaint continuously when the waveform/playhead is moving or loading.
+    // On the FX tab (or when idle), egui repaints immediately on mouse/keyboard input with ~0% idle CPU.
+    let moving = shared.loading.load(Ordering::Relaxed)
+        || (st.tab == Tab::Synth
+            && (shared.active_voices.load(Ordering::Relaxed) > 0
+                || shared.gesture_armed.load(Ordering::Relaxed)));
+    if moving {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
 }
 
 /// One grey panel with every knob, sections side by side with a line between them.
@@ -461,10 +487,13 @@ fn header(
                         let font = FontId::monospace(10.0);
                         let w = ui
                             .fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), SCREEN_DIM).size().x)
-                            .min(220.0);
-                        let picker_w = ui.available_width() - w - 16.0;
+                            .min(200.0);
+                        let tab_w = 104.0;
+                        let picker_w = (ui.available_width() - w - tab_w - 28.0).max(160.0);
                         sound_picker(ui, setter, params, shared, load, st, loading, picker_w);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            lcd_tab_switcher(ui, st);
                             let color = if error { AMBER } else { SCREEN_DIM };
                             ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).truncate());
                         });
@@ -491,6 +520,43 @@ fn header(
             });
 
     });
+}
+
+/// T2: `SYNTH | FX` switcher inside the header LCD (no effect numbers).
+fn lcd_tab_switcher(ui: &mut egui::Ui, st: &mut EditorState) {
+    let size = Vec2::new(98.0, 22.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(26, 30, 38));
+    painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(48, 56, 70)), StrokeKind::Inside);
+
+    let inner = rect.shrink(2.0);
+    let synth_w = inner.width() * 0.58;
+    let synth_rect = Rect::from_min_size(inner.min, Vec2::new(synth_w, inner.height()));
+    let fx_rect = Rect::from_min_size(Pos2::new(synth_rect.right() + 2.0, inner.top()), Vec2::new(inner.width() - synth_w - 2.0, inner.height()));
+
+    for (tab, r, label) in [(Tab::Synth, synth_rect, "SYNTH"), (Tab::Fx, fx_rect, "FX")] {
+        let on = st.tab == tab;
+        let resp = ui
+            .interact(r, egui::Id::new(("lcd_tab", label)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if on {
+            painter.rect_filled(r, CornerRadius::same(3), AMBER);
+        } else if resp.hovered() {
+            painter.rect_filled(r, CornerRadius::same(3), Color32::from_rgb(38, 44, 56));
+        }
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::monospace(10.0),
+            if on { SCREEN } else if resp.hovered() { SCREEN_TEXT } else { SCREEN_DIM },
+        );
+        if resp.clicked() && !on {
+            st.tab = tab;
+            st.fx_ui.close_popups();
+        }
+    }
 }
 
 /// FFT size on the screen: the sizes in a row, the one in use in amber. Laid out right to left.
@@ -1122,7 +1188,7 @@ fn mini_in<P: Param>(
 }
 
 /// Drag up/down (Shift = fine), scroll, double-click = reset.
-fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egui::Response, speed: Option<f32>) {
+pub(crate) fn turn<P: Param>(ui: &egui::Ui, setter: &ParamSetter, param: &P, response: &egui::Response, speed: Option<f32>) {
     let id = response.id;
     let current = param.unmodulated_normalized_value();
 
@@ -1345,7 +1411,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
     }
 }
 
-fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
+pub(crate) fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.begin_set_parameter(param);
     setter.set_parameter(param, value);
     setter.end_set_parameter(param);

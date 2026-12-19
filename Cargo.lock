@@ -1144,6 +1144,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
+name = "eng-chorus"
+version = "0.0.1"
+
+[[package]]
+name = "eng-delay"
+version = "0.0.1"
+
+[[package]]
+name = "eng-diode"
+version = "0.0.1"
+
+[[package]]
+name = "eng-phaser"
+version = "0.0.1"
+
+[[package]]
+name = "eng-reverb"
+version = "0.0.1"
+
+[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2725,13 +2745,18 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "pvsynth"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "atomic_float",
  "base64",
  "cc",
  "clap-wrapper",
  "dispatch2",
+ "eng-chorus",
+ "eng-delay",
+ "eng-diode",
+ "eng-phaser",
+ "eng-reverb",
  "libc",
  "nih_plug",
  "nih_plug_egui",

@@ -15,6 +15,8 @@ pub mod analysis;
 pub mod editor;
 pub mod embed;
 pub mod engine;
+pub mod fx;
+mod fx_page;
 pub mod gesture;
 pub mod library;
 pub mod loader;
@@ -52,6 +54,12 @@ pub enum VoiceMode {
 
 /// The output never goes over this (-0.3 dBFS).
 const CEILING: f32 = 0.966;
+
+/// Into the FX chain 12 dB down, and back up after it. PV Synth's factory samples sit around
+/// −15 to −9 dBFS RMS per voice (and chords sum higher), while MULTI's signature effects are
+/// calibrated for −18 dBFS RMS. Padding by 0.25 (−12 dB, an exact power of 2 in float) keeps
+/// DIODE, PHASER, CHORUS, DELAY and REVERB in their sweet spot without premature saturation.
+const FX_PAD: f32 = 0.25;
 
 /// Safety limiter on the output: never over the ceiling. It turns down at once (both channels
 /// together) and comes back slowly. `gain` is its state, 1 = not limiting.
@@ -130,6 +138,90 @@ impl Default for SampleSettings {
     }
 }
 
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_string() + &c.as_str().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// One effect on the FX tab (the five free SpaceKidLabs signature effects).
+#[derive(Params)]
+pub struct FxParams {
+    #[id = "on"]
+    pub on: BoolParam,
+    #[id = "mode"]
+    pub mode: IntParam,
+    #[id = "k1"]
+    pub k1: FloatParam,
+    #[id = "k2"]
+    pub k2: FloatParam,
+    #[id = "k3"]
+    pub k3: FloatParam,
+    #[id = "k4"]
+    pub k4: FloatParam,
+    #[id = "mix"]
+    pub mix: FloatParam,
+}
+
+impl FxParams {
+    fn new(i: usize) -> Self {
+        let s = &fx::SPECS[i];
+        let knob = |j: usize| {
+            let k = s.knobs[j];
+            let fmt = k.fmt;
+            let mut p = FloatParam::new(
+                format!("{} {}", s.name, title_case(k.name)),
+                k.def,
+                fx::knob_range(&k),
+            )
+            .with_smoother(SmoothingStyle::Linear(30.))
+            .with_value_to_string(Arc::new(move |v| fx::text(fmt, v)));
+            if k.step > 0. {
+                p = p.with_step_size(k.step);
+            }
+            p
+        };
+        let modes = s.modes;
+        Self {
+            // Active when slotted; unslotted effects stay off until added to a slot.
+            on: BoolParam::new(format!("{} on", s.name), true),
+            mode: IntParam::new(
+                format!("{} mode", s.name),
+                s.def_mode as i32,
+                IntRange::Linear {
+                    min: 0,
+                    max: s.modes.len() as i32 - 1,
+                },
+            )
+            .with_value_to_string(Arc::new(move |v| {
+                modes[(v.max(0) as usize).min(modes.len() - 1)].to_string()
+            })),
+            k1: knob(0),
+            k2: knob(1),
+            k3: knob(2),
+            k4: knob(3),
+            mix: FloatParam::new(
+                format!("{} mix", s.name),
+                s.mix,
+                FloatRange::Linear { min: 0., max: 100. },
+            )
+            .with_smoother(SmoothingStyle::Linear(30.))
+            .with_step_size(0.1)
+            .with_value_to_string(Arc::new(|v| format!("{v:.0}%"))),
+        }
+    }
+
+    pub fn knob(&self, j: usize) -> &FloatParam {
+        match j {
+            0 => &self.k1,
+            1 => &self.k2,
+            2 => &self.k3,
+            _ => &self.k4,
+        }
+    }
+}
+
 #[derive(Params)]
 pub struct PvParams {
     #[persist = "editor-state"]
@@ -144,6 +236,12 @@ pub struct PvParams {
     /// The library sound last picked or saved (shown in the header). Empty if none.
     #[persist = "sound-name"]
     pub sound_name: Arc<RwLock<String>>,
+    /// Which signature effect sits in each of the five FX slots (0 = empty, 1..=N = effect + 1).
+    #[persist = "fx-slots"]
+    pub fx_slots: Arc<RwLock<[u8; fx::SLOTS]>>,
+    /// The five free SpaceKidLabs signature effects (DIODE, CHORUS, DELAY, REVERB, PHASER).
+    #[nested(array, group = "FX")]
+    pub fx: [FxParams; fx::N],
 
     #[id = "position"]
     pub position: FloatParam,
@@ -518,6 +616,8 @@ impl PvParams {
                 .with_step_size(0.01)
                 .with_unit(" st")
                 .with_value_to_string(Arc::new(|v| format!("{v:+.2}"))),
+            fx_slots: Arc::new(RwLock::new([0; fx::SLOTS])),
+            fx: std::array::from_fn(FxParams::new),
         }
     }
 }
@@ -669,6 +769,12 @@ pub struct PvSynth {
     bend: f32,
     /// The output limiter's gain (1 = not limiting).
     limit_gain: f32,
+    /// Post-output signature effects chain (DIODE, PHASER, CHORUS, DELAY, REVERB).
+    fx_chain: fx::Chain,
+    /// Cached slot assignment read from `params.fx_slots`.
+    fx_slots: [u8; fx::SLOTS],
+    /// Last reported FX latency in samples.
+    fx_latency: u32,
     /// Dropped last: says the instance is gone (PVSYNTH_DIAG).
     _gone: Gone,
 }
@@ -684,6 +790,43 @@ impl Drop for Gone {
 impl Drop for PvSynth {
     fn drop(&mut self) {
         diag("drop: start");
+    }
+}
+
+impl PvSynth {
+    fn read_fx_slots(&mut self) {
+        if let Ok(slots) = self.params.fx_slots.try_read() {
+            self.fx_slots = fx::clean_slots(*slots);
+        }
+    }
+
+    fn fx_settings(&self, steps: u32) -> ([fx::Setting; fx::N], [usize; fx::N]) {
+        let mut order = [0usize; fx::N];
+        let mut slotted = [false; fx::N];
+        let mut n = 0;
+        for i in self.fx_slots.iter().filter_map(|&s| fx::slot_fx(s)) {
+            order[n] = i;
+            slotted[i] = true;
+            n += 1;
+        }
+        for i in 0..fx::N {
+            if !slotted[i] {
+                order[n] = i;
+                n += 1;
+            }
+        }
+        let settings = std::array::from_fn(|i| {
+            let f = &self.params.fx[i];
+            let k = std::array::from_fn(|j| f.knob(j).smoothed.next_step(steps));
+            let mix = f.mix.smoothed.next_step(steps);
+            fx::Setting {
+                on: slotted[i] && f.on.value(),
+                mode: f.mode.value().max(0) as usize,
+                k,
+                mix,
+            }
+        });
+        (settings, order)
     }
 }
 
@@ -748,6 +891,9 @@ impl Default for PvSynth {
             sample_rate: 48_000.0,
             bend: 0.0,
             limit_gain: 1.0,
+            fx_chain: fx::Chain::new(48_000.0),
+            fx_slots: [0; fx::SLOTS],
+            fx_latency: 0,
             _gone: Gone,
         }
     }
@@ -1002,6 +1148,15 @@ impl Plugin for PvSynth {
         context.execute(Task::Load);
         diag("initialize: loaded");
         self.shared.publish_path(&self.params.gesture_path.read().unwrap());
+        self.fx_chain = fx::Chain::new(buffer_config.sample_rate);
+        self.read_fx_slots();
+        let (settings, _) = self.fx_settings(1);
+        self.fx_chain.settle(
+            &settings,
+            &fx::Clock { tempo: DEFAULT_TEMPO, beat: None },
+        );
+        self.fx_latency = self.fx_chain.latency();
+        context.set_latency_samples(self.fx_latency);
         diag("initialize: done");
         true
     }
@@ -1009,6 +1164,7 @@ impl Plugin for PvSynth {
     fn reset(&mut self) {
         diag("reset");
         self.engine.reset();
+        self.fx_chain.reset();
         self.limit_gain = 1.0;
     }
 
@@ -1169,7 +1325,7 @@ impl Plugin for PvSynth {
             self.engine.release_channel(GUI_CHANNEL);
         }
 
-        if !self.engine.has_sample() {
+        if !self.engine.has_sample() && !self.fx_chain.any_running() {
             while context.next_event().is_some() {}
             for ch in buffer.as_slice() {
                 ch.fill(0.0);
@@ -1177,51 +1333,100 @@ impl Plugin for PvSynth {
             return ProcessStatus::KeepAlive;
         }
 
-        // Sample-accurate MIDI: handle every event due at or before the current sample.
+        self.read_fx_slots();
+        let fx_start_beat = transport.playing.then(|| transport.pos_beats()).flatten();
+        let fx_tempo = tempo as f32;
+        let total_samples = buffer.samples();
+        let channels = buffer.as_slice();
+        let num_channels = channels.len();
+
+        // Sample-accurate MIDI + 32-sample block FX processing.
         let mut next_event = context.next_event();
-        for (sample_idx, mut frame) in buffer.iter_samples().enumerate() {
-            while let Some(event) = next_event {
-                if event.timing() > sample_idx as u32 {
-                    break;
-                }
-                match event {
-                    NoteEvent::NoteOn { note, velocity, channel, voice_id, .. } if notes_mode => {
-                        let ratio = 2f32.powf((note as f32 - root) / 12.0);
-                        let start = retrigger.then(|| self.params.position.value());
-                        self.engine
-                            .note_on(note, channel, voice_id, velocity, ratio, start, &hop);
-                    }
-                    NoteEvent::NoteOff { note, channel, voice_id, .. } => {
-                        self.engine.note_off(note, channel, voice_id);
-                    }
-                    NoteEvent::Choke { note, channel, voice_id, .. } => {
-                        self.engine.choke(note, channel, voice_id);
-                    }
-                    NoteEvent::MidiPitchBend { value, .. } => {
-                        // 0..1 with 0.5 at rest.
-                        self.bend = (value - 0.5) * 2.0;
-                        self.engine.set_pitch_bend(self.bend * bend_range);
-                    }
-                    // CC 120 (all sound off) / 123 (all notes off).
-                    NoteEvent::MidiCC { cc: 120 | 123, .. } => self.engine.all_notes_off(),
-                    _ => {}
-                }
-                next_event = context.next_event();
+        let mut block = [[0.0f32; 2]; fx::FX_BLOCK];
+        let mut idx = 0usize;
+        while idx < total_samples {
+            let chunk = (total_samples - idx).min(fx::FX_BLOCK);
+            let chunk_beat = fx_start_beat.map(|b| b + idx as f64 * beats_per_sample);
+            let fx_clock = fx::Clock { tempo: fx_tempo, beat: chunk_beat };
+            let (settings, fx_order) = self.fx_settings(chunk as u32);
+            self.fx_chain.update(&settings, &fx_clock);
+            let latency = self.fx_chain.latency();
+            if latency != self.fx_latency {
+                self.fx_latency = latency;
+                context.set_latency_samples(latency);
             }
 
-            let gain = self.params.gain.smoothed.next();
-            let out = self.engine.next_frame(&hop, &env);
-            let (l, r) = limit(&mut self.limit_gain, out[0] * gain, out[1] * gain, release);
-            let n = frame.len();
-            for (c, sample) in frame.iter_mut().enumerate() {
-                *sample = if n == 1 {
-                    0.5 * (l + r)
-                } else if c == 0 {
-                    l
+            let has_sample = self.engine.has_sample();
+            for s in 0..chunk {
+                let sample_idx = idx + s;
+                while let Some(event) = next_event {
+                    if event.timing() > sample_idx as u32 {
+                        break;
+                    }
+                    match event {
+                        NoteEvent::NoteOn { note, velocity, channel, voice_id, .. } if notes_mode => {
+                            let ratio = 2f32.powf((note as f32 - root) / 12.0);
+                            let start = retrigger.then(|| self.params.position.value());
+                            self.engine
+                                .note_on(note, channel, voice_id, velocity, ratio, start, &hop);
+                        }
+                        NoteEvent::NoteOff { note, channel, voice_id, .. } => {
+                            self.engine.note_off(note, channel, voice_id);
+                        }
+                        NoteEvent::Choke { note, channel, voice_id, .. } => {
+                            self.engine.choke(note, channel, voice_id);
+                        }
+                        NoteEvent::MidiPitchBend { value, .. } => {
+                            // 0..1 with 0.5 at rest.
+                            self.bend = (value - 0.5) * 2.0;
+                            self.engine.set_pitch_bend(self.bend * bend_range);
+                        }
+                        // CC 120 (all sound off) / 123 (all notes off).
+                        NoteEvent::MidiCC { cc: 120 | 123, .. } => self.engine.all_notes_off(),
+                        _ => {}
+                    }
+                    next_event = context.next_event();
+                }
+
+                block[s] = if has_sample {
+                    self.engine.next_frame(&hop, &env)
                 } else {
-                    r
+                    [0.0, 0.0]
                 };
             }
+
+            if self.fx_chain.any_running() {
+                for frame in &mut block[..chunk] {
+                    frame[0] *= FX_PAD;
+                    frame[1] *= FX_PAD;
+                }
+                self.fx_chain.process_block(
+                    &mut block[..chunk],
+                    &fx_order,
+                    fx_tempo,
+                    chunk_beat,
+                    beats_per_sample,
+                );
+                const INV_PAD: f32 = 1.0 / FX_PAD;
+                for frame in &mut block[..chunk] {
+                    frame[0] *= INV_PAD;
+                    frame[1] *= INV_PAD;
+                }
+            }
+
+            for s in 0..chunk {
+                let gain = self.params.gain.smoothed.next();
+                let (l, r) = limit(&mut self.limit_gain, block[s][0] * gain, block[s][1] * gain, release);
+                let out_idx = idx + s;
+                if num_channels == 1 {
+                    channels[0][out_idx] = 0.5 * (l + r);
+                } else {
+                    channels[0][out_idx] = l;
+                    channels[1][out_idx] = r;
+                }
+            }
+
+            idx += chunk;
         }
 
         self.shared
@@ -1490,5 +1695,167 @@ mod tests {
 
     fn serde_json_string(s: &str) -> String {
         format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+
+    #[test]
+    fn fx_gain_staging_keeps_silence_silent_and_levels_clean() {
+        let mut chain = fx::Chain::new(48_000.0);
+        let clock = fx::Clock { tempo: 120.0, beat: Some(0.0) };
+        let settings: [fx::Setting; fx::N] = std::array::from_fn(|i| {
+            let s = &fx::SPECS[i];
+            fx::Setting {
+                on: true,
+                mode: s.def_mode,
+                k: std::array::from_fn(|j| s.knobs[j].def),
+                mix: s.mix,
+            }
+        });
+        chain.settle(&settings, &clock);
+        assert!(chain.any_running());
+
+        // Silence stays silent.
+        let mut max_sil = 0.0f32;
+        for _ in 0..1024 {
+            let y = chain.process([0.0, 0.0], &fx::DEFAULT_ORDER, &clock);
+            assert!(y[0].is_finite() && y[1].is_finite());
+            max_sil = max_sil.max(y[0].abs().max(y[1].abs()));
+        }
+        assert!(max_sil < 1e-4, "silence leaked: {max_sil}");
+
+        // Hot PV Synth chord (-9 dBFS RMS) through FX_PAD -> chain -> 1/FX_PAD stays finite and audible.
+        let mut max_sig = 0.0f32;
+        for n in 0..2048 {
+            let x = (n as f32 * 220.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
+            let y = chain.process([x * FX_PAD, x * FX_PAD], &fx::DEFAULT_ORDER, &clock);
+            let out = [y[0] / FX_PAD, y[1] / FX_PAD];
+            assert!(out[0].is_finite() && out[1].is_finite());
+            max_sig = max_sig.max(out[0].abs().max(out[1].abs()));
+        }
+        assert!(max_sig > 0.1 && max_sig < 4.0, "unexpected FX output peak: {max_sig}");
+    }
+
+    #[test]
+    fn fx_slots_roundtrip_and_old_sessions_stay_clean() {
+        // Old 0.3.2 session without `fx-slots` loads cleanly with all slots empty.
+        let old_state = [("sound-name".to_string(), r#""Weather""#.to_string())].into();
+        let plugin = PvSynth::default();
+        plugin.params.deserialize_fields(&old_state);
+        assert_eq!(*plugin.params.fx_slots.read().unwrap(), [0; fx::SLOTS]);
+
+        // New session with populated slots round-trips cleanly.
+        *plugin.params.fx_slots.write().unwrap() = [1, 5, 0, 3, 4];
+        let saved = plugin.params.serialize_fields();
+        let other = PvSynth::default();
+        other.params.deserialize_fields(&saved);
+        assert_eq!(*other.params.fx_slots.read().unwrap(), [1, 5, 0, 3, 4]);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_cpu() {
+        use std::time::Instant;
+        let sr = 48_000.0f32;
+        let secs = 4;
+        let samples = (sr as usize) * secs;
+        let clock = fx::Clock { tempo: 120.0, beat: Some(0.0) };
+
+        // Benchmark each effect individually + all 5 together.
+        for idx in 0..=fx::N {
+            let mut chain = fx::Chain::new(sr);
+            let settings: [fx::Setting; fx::N] = std::array::from_fn(|i| {
+                let s = &fx::SPECS[i];
+                fx::Setting {
+                    on: idx == fx::N || i == idx,
+                    mode: s.def_mode,
+                    k: std::array::from_fn(|j| s.knobs[j].def),
+                    mix: s.mix,
+                }
+            });
+            chain.settle(&settings, &clock);
+            let t0 = Instant::now();
+            let mut acc = 0.0f32;
+            let mut buf = [[0.0f32; 2]; fx::FX_BLOCK];
+            let per_beat = 120.0 / 60.0 / sr as f64;
+            for n in (0..samples).step_by(fx::FX_BLOCK) {
+                chain.update(&settings, &clock);
+                for (s, f) in buf.iter_mut().enumerate() {
+                    let x = (((n + s) as f32 * 0.03).sin()) * 0.12;
+                    *f = [x, x];
+                }
+                chain.process_block(&mut buf, &fx::DEFAULT_ORDER, 120.0, Some(n as f64 * per_beat), per_beat);
+                for f in &buf {
+                    acc += f[0] + f[1];
+                }
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let ns_per_sample = dt * 1e9 / samples as f64;
+            let cpu_pct = (dt / secs as f64) * 100.0;
+            let name = if idx == fx::N { "ALL 5" } else { fx::SPECS[idx].name };
+            eprintln!("FX {name:<8}: {ns_per_sample:7.1} ns/sample  ({cpu_pct:5.2}% of 1 core @ 48 kHz) [acc={acc:.1}]");
+        }
+
+        // Benchmark PV Synth's own phase vocoder engine (1 voice, 4 voices, 4 voices x 3 unison).
+        let wav_len = (sr as usize) * 2;
+        let ch: Vec<f32> = (0..wav_len)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.3 * (std::f32::consts::TAU * 220.0 * t).sin()
+                    + 0.2 * (std::f32::consts::TAU * 440.0 * t).sin()
+                    + 0.1 * (std::f32::consts::TAU * 660.0 * t).sin()
+            })
+            .collect();
+        let analysis = Analysis::compute(&[ch.clone(), ch], 2048, sr);
+        let mut eng = Engine::new();
+        eng.set_analysis(Box::new(analysis));
+        let env = EnvParams::from_ms(5.0, 200.0, sr);
+        for &(label, voices, unison, ratio_pitch) in &[
+            ("ENGINE 1v u1 (1.0x)", 1usize, 1usize, 0i32),
+            ("ENGINE 1v u1 (+7st)", 1, 1, 7),
+            ("ENGINE 4v u1 (+chrd)", 4, 1, 5),
+            ("ENGINE 4v u3 (+chrd)", 4, 3, 5),
+        ] {
+            eng.reset();
+            let hop = HopParams {
+                speed: 1.0,
+                freeze: false,
+                transient_preserve: 0.5,
+                noise_threshold: 0.0,
+                incoherence: 0.0,
+                drone_pitch: 0.0,
+                fine: 0.0,
+                formant: 0.0,
+                gesture: false,
+                gesture_rate: 0.0,
+                spread: 0.0,
+                unison,
+                detune: 15.0,
+                width: 0.7,
+                morph: 0.0,
+                morph_colour: false,
+                velocity_morph: 0.0,
+                morph_shift: 0.0,
+                loop_start: 0.0,
+                loop_end: 1.0,
+                loop_mode: LoopMode::Loop,
+                velocity_start: 0.0,
+                velocity_smear: 0.0,
+                velocity_bright: 0.0,
+            };
+            for v in 0..voices {
+                let semi = ratio_pitch + (v as i32) * 4;
+                let r = 2f32.powf(semi as f32 / 12.0);
+                eng.note_on(60 + semi as u8, 0, None, 0.8, r, Some(0.1), &hop);
+            }
+            let t0 = Instant::now();
+            let mut acc = 0.0f32;
+            for _ in 0..samples {
+                let y = eng.next_frame(&hop, &env);
+                acc += y[0] + y[1];
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let ns_per_sample = dt * 1e9 / samples as f64;
+            let cpu_pct = (dt / secs as f64) * 100.0;
+            eprintln!("{label:<22}: {ns_per_sample:7.1} ns/sample  ({cpu_pct:5.2}% of 1 core @ 48 kHz) [acc={acc:.1}]");
+        }
     }
 }

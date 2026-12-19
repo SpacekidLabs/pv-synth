@@ -1,12 +1,12 @@
 [package]
 name = "pvsynth"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 description = "Real-time phase vocoder synthesizer: scrub, freeze and smear the phase of an audio sample"
 license = "GPL-3.0-or-later"
 
 [workspace]
-members = ["xtask"]
+members = ["xtask", "engines/*"]
 exclude = ["vendor"]
 
 [lib]
@@ -35,6 +35,12 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 base64 = "0.22"
 rfd = "0.15"
+# The FX tab's five free SpaceKidLabs signature effects (engines/FROM.txt).
+eng-diode = { path = "engines/diode" }
+eng-chorus = { path = "engines/chorus" }
+eng-reverb = { path = "engines/reverb" }
+eng-delay = { path = "engines/delay" }
+eng-phaser = { path = "engines/phaser" }
 
 [target.'cfg(unix)'.dependencies]
 # dladdr: finds the plugin's own file, for the factory sounds inside its bundle (pv-synth#35).
@@ -58,7 +64,9 @@ png = "0.17"
 needless_range_loop = "allow"
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 
 [profile.profiling]

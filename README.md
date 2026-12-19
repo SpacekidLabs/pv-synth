@@ -17,6 +17,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
 - **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
+- **Signature FX tab.** Switch to **FX** in the header LCD to build a five-slot chain from SpaceKidLabs's five free signature effects (**DIODE**, **PHASER**, **CHORUS**, **DELAY**, **REVERB**) in any order, with calibrated gain staging and the on-screen piano still playable below.
 - **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
@@ -25,9 +26,9 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed (the Mode parameter, from your DAW).
 - **Real-time-safe audio thread.** No allocations, locks or file I/O while processing. Samples are analysed on a background thread and handed over through lock-free queues.
 
-| Frozen drone with smear | Drag and drop a sample |
+| Frozen drone with smear | Signature FX tab |
 |---|---|
-| ![Drone mode, frozen, with noise and smear](docs/screenshot-freeze.png) | ![Dropping a file onto the plugin](docs/screenshot-drop.png) |
+| ![Drone mode, frozen, with noise and smear](docs/screenshot-freeze.png) | ![Signature FX tab](docs/screenshot-fx.png) |
 
 ## Install
 
@@ -81,6 +82,14 @@ The window can be resized from its bottom-right corner. A new PV Synth opens at 
 3. Next to it, **FREE** or **SYNC** sets the length in seconds or in beats. The drone, and notes without Retrigger, stay on the host's beats while it plays.
 
 The gesture fills the loop region, so moving the region moves the gesture. Loop mode, Speed and Freeze work on it as well; Position doesn't, except while recording. It's saved with the project and drawn on the waveform, with time running downwards.
+
+### FX tab
+
+Switch from **SYNTH** to **FX** in the top-right of the header LCD to open the five-slot signature effects rack. The on-screen piano stays playable at the bottom so you can audition notes while dialling in effects.
+
+- Click any empty **+ ADD EFFECT** slot to add **DIODE** (asymmetric Si/Ge/LED clipping & odd harmonics), **PHASER** (sweeping all-pass notches with stage drift), **CHORUS** (analog BBD stereo chorus with golden motion), **DELAY** (tape, BBD, dub, reverse & bounce), or **REVERB** (room, hall, spring, bloom & moving space).
+- Drag a strip's header to reorder the chain, click **● ON / ○ OFF** to bypass, or **×** to remove it.
+- Every effect knob, mode, mix, and bypass switch is DAW-automatable and saved with both your DAW session and user `.pvsound` presets.
 
 ### On-screen piano
 

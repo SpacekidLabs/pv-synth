@@ -327,9 +327,10 @@ impl EnvParams {
 
 struct SizeTables {
     fft: Fft,
-    window: Vec<f32>,
-    /// Synthesis-window × OLA × 1/N (realfft's inverse is unnormalised).
-    out_gain: f32,
+    /// Periodic Hann window pre-multiplied by OLA compensation × 1/N.
+    window_scaled: Vec<f32>,
+    /// Empty-bin centre-frequency phase advance per hop: `TAU * t * hop / n`.
+    bin_adv: Vec<f32>,
 }
 
 /// One sounding instance of the resynthesiser: its own playhead, phases and OLA buffers.
@@ -523,11 +524,16 @@ impl Engine {
             .iter()
             .map(|&n| {
                 let window = stft::hann(n);
-                let out_gain = stft::ola_compensation(&window, stft::hop_size(n)) / n as f32;
+                let hop = stft::hop_size(n);
+                let out_gain = stft::ola_compensation(&window, hop) / n as f32;
+                let window_scaled = window.into_iter().map(|w| w * out_gain).collect();
+                let bins = stft::num_bins(n);
+                let step = TAU * hop as f32 / n as f32;
+                let bin_adv = (0..bins).map(|t| t as f32 * step).collect();
                 SizeTables {
                     fft: Fft::new(&mut planner, n),
-                    window,
-                    out_gain,
+                    window_scaled,
+                    bin_adv,
                 }
             })
             .collect();
@@ -1240,9 +1246,15 @@ impl Engine {
         let need_noise = p.noise_threshold > 0.0;
         let incoherence = (p.incoherence + v.smear).min(1.0);
         let need_incoh = incoherence > 0.0;
-        for k in 0..bins {
-            s.rand_noise[k] = if need_noise { s.rand_bipolar() } else { 0.0 };
-            s.rand_incoh[k] = if need_incoh { s.rand_bipolar() } else { 0.0 };
+        if need_noise {
+            for k in 0..bins {
+                s.rand_noise[k] = s.rand_bipolar();
+            }
+        }
+        if need_incoh {
+            for k in 0..bins {
+                s.rand_incoh[k] = s.rand_bipolar();
+            }
         }
 
         let copies = v.copies;
@@ -1306,10 +1318,24 @@ impl Engine {
                 }
                 if shape {
                     let env = &s.env_cur;
-                    let at = |bin: f32| env_at(env, bin, bins);
+                    let scale = (ENV_POINTS - 1) as f32 / (bins - 1) as f32;
+                    let max_x = (ENV_POINTS - 1) as f32;
                     for k in 0..bins {
-                        s.env_src[k] = at(k as f32);
-                        s.env_dst[k] = at(k as f32 / formant_ratio);
+                        let x = (k as f32 * scale).min(max_x);
+                        let g = (x as usize).min(ENV_POINTS - 2);
+                        let f = x - g as f32;
+                        s.env_src[k] = env[g] + (env[g + 1] - env[g]) * f;
+                    }
+                    if p.formant == 0.0 {
+                        s.env_dst[..bins].copy_from_slice(&s.env_src[..bins]);
+                    } else {
+                        let dst_scale = scale / formant_ratio;
+                        for k in 0..bins {
+                            let x = (k as f32 * dst_scale).min(max_x);
+                            let g = (x as usize).min(ENV_POINTS - 2);
+                            let f = x - g as f32;
+                            s.env_dst[k] = env[g] + (env[g + 1] - env[g]) * f;
+                        }
                     }
                 }
                 // Power before and after, to keep the level.
@@ -1325,7 +1351,7 @@ impl Engine {
                     if shape {
                         for k in 0..bins {
                             power_in += s.mag[k] * s.mag[k];
-                            s.map_mag[k] *= (s.env_dst[k] - s.env_src[k]).min(max_boost).exp();
+                            s.map_mag[k] *= stft::fast_exp((s.env_dst[k] - s.env_src[k]).min(max_boost));
                             power_out += s.map_mag[k] * s.map_mag[k];
                         }
                     }
@@ -1336,30 +1362,25 @@ impl Engine {
                     // new frequency.
                     s.map_mag[..bins].fill(0.0);
                     s.map_best[..bins].fill(-1.0);
-                    for t in 0..bins {
-                        // Empty bins still rotate at their centre frequency.
-                        s.map_adv[t] = TAU * t as f32 * hop as f32 / n as f32;
-                        s.map_src[t] = u32::MAX;
-                    }
+                    s.map_adv[..bins].copy_from_slice(&tables.bin_adv[..bins]);
+                    s.map_src[..bins].fill(u32::MAX);
                     let mut k = 0;
+                    let mut peak = (0..bins)
+                        .find(|&j| is_peak(&s.mag[..bins], j))
+                        .unwrap_or(bins - 1);
                     while k < bins {
-                        // Next peak at or after k, and the boundary halfway to the one after it.
-                        let peak = (k..bins)
-                            .find(|&j| is_peak(&s.mag[..bins], j))
-                            .unwrap_or(bins - 1);
+                        // Next peak after `peak`, and the boundary halfway between them.
                         let next = (peak + 1..bins)
                             .find(|&j| is_peak(&s.mag[..bins], j))
                             .unwrap_or(bins);
                         let end = if next == bins { bins } else { (peak + next).div_ceil(2) };
                         let shift = (peak as f32 * ratio).round() as isize - peak as isize;
                         let extra = (ratio - 1.0) * s.adv[peak];
-                        for j in k..end {
-                            let t = j as isize + shift;
-                            if t < 0 || t >= bins as isize {
-                                continue;
-                            }
-                            let t = t as usize;
-                            let mag = s.mag[j] * (s.env_dst[t] - s.env_src[j]).min(max_boost).exp();
+                        let j_lo = k.max((-shift).max(0) as usize);
+                        let j_hi = end.min((bins as isize - shift).max(0) as usize);
+                        for j in j_lo..j_hi {
+                            let t = (j as isize + shift) as usize;
+                            let mag = s.mag[j] * stft::fast_exp((s.env_dst[t] - s.env_src[j]).min(max_boost));
                             power_in += s.mag[j] * s.mag[j];
                             power_out += mag * mag;
                             s.map_mag[t] += mag;
@@ -1370,6 +1391,7 @@ impl Engine {
                             }
                         }
                         k = end;
+                        peak = next.min(bins - 1);
                     }
                 }
 
@@ -1403,6 +1425,14 @@ impl Engine {
                         let gain = if v.tilted { v.tilt[t] } else { 1.0 };
                         s.spectrum[t] = stft::from_polar(s.map_mag[t] * gain, phase[t]);
                     }
+                } else if reset_frame.is_none() && !need_noise && !need_incoh && !v.tilted {
+                    // Common fast path: branchless horizontal phase integration + polar conversion
+                    // so LLVM can auto-vectorize across bins with SIMD.
+                    for t in 0..bins {
+                        let ph = stft::princarg(phase[t] + s.map_adv[t]);
+                        phase[t] = ph;
+                        s.spectrum[t] = stft::from_polar(s.map_mag[t], ph);
+                    }
                 } else {
                 for t in 0..bins {
                     let src = s.map_src[t];
@@ -1412,7 +1442,7 @@ impl Engine {
                         stft::princarg(phase[t] + s.map_adv[t])
                     };
                     // --- 6. Noise bins and global incoherence ---
-                    if s.map_mag[t] < noise_floor {
+                    if need_noise && s.map_mag[t] < noise_floor {
                         phase[t] = s.rand_noise[t] * PI;
                     }
                     if need_incoh {
@@ -1427,8 +1457,8 @@ impl Engine {
                 let frame = &mut s.frame[..n];
                 tables.fft.inverse(&mut s.spectrum[..bins], frame);
                 let acc = &mut v.accum[u][c][..n];
-                for ((acc, &x), &w) in acc.iter_mut().zip(frame.iter()).zip(&tables.window) {
-                    *acc += x * w * tables.out_gain;
+                for ((acc, &x), &w) in acc.iter_mut().zip(frame.iter()).zip(&tables.window_scaled) {
+                    *acc += x * w;
                 }
                 if copies > 1 {
                     mix_copy(v, u, c, a.num_channels, p.width, hop, n);
@@ -1493,7 +1523,7 @@ fn morph_frame(s: &mut Scratch, bins: usize, b: &Analysis, cb: usize, pos_b: f64
         let env_b = env_at(&s.env_b, k as f32, bins);
         let env = env_a + (env_b - env_a) * m;
         if colour {
-            s.mag[k] *= (env - env_a).exp();
+            s.mag[k] *= stft::fast_exp(env - env_a);
             continue;
         }
         // B's partials at k came from k / shift; its formants stay put.
@@ -1511,8 +1541,8 @@ fn morph_frame(s: &mut Scratch, bins: usize, b: &Analysis, cb: usize, pos_b: f64
         let mag_a = s.mag[k];
         power_a += mag_a * mag_a;
         power_b += mag_b * mag_b;
-        let shaped_a = mag_a * (env - env_a).clamp(-limit, limit).exp();
-        let shaped_b = mag_b * (env - env_at(&s.env_b, src, bins)).clamp(-limit, limit).exp();
+        let shaped_a = mag_a * stft::fast_exp((env - env_a).clamp(-limit, limit));
+        let shaped_b = mag_b * stft::fast_exp((env - env_at(&s.env_b, src, bins)).clamp(-limit, limit));
         let wa = (1.0 - m) * shaped_a * shaped_a;
         let wb = m * shaped_b * shaped_b;
         s.mag[k] = (wa + wb).sqrt();

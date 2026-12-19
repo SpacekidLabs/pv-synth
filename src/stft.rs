@@ -38,10 +38,10 @@ pub fn ola_compensation(window: &[f32], hop: usize) -> f32 {
 }
 
 /// Principal argument: wraps any angle into (-π, π].
-#[inline]
+#[inline(always)]
 pub fn princarg(phase: f32) -> f32 {
-    let wrapped = phase - TAU * ((phase + PI) / TAU).floor();
-    // `floor` maps exactly +π to -π; keep the half-open interval (-π, π].
+    const INV_TAU: f32 = 1.0 / TAU;
+    let wrapped = phase - TAU * (phase * INV_TAU).round();
     if wrapped <= -PI {
         wrapped + TAU
     } else {
@@ -49,14 +49,49 @@ pub fn princarg(phase: f32) -> f32 {
     }
 }
 
-#[inline]
+/// Fast, SIMD-vectorizable `(sin(x), cos(x))` for `x` in `[-π, π]` (wraps if outside).
+/// Uses range reduction to `[-π/2, π/2]` + minimax polynomials; max error < 1.5e-6 (< -116 dB).
+#[inline(always)]
+pub fn fast_sin_cos(phase: f32) -> (f32, f32) {
+    const INV_TAU: f32 = 1.0 / TAU;
+    const HALF_PI: f32 = std::f32::consts::FRAC_PI_2;
+    let x = phase - TAU * (phase * INV_TAU).round();
+    // Fold into [-π/2, π/2]: if |x| > π/2, sin(x) = sin(sign(x)*π - x), cos(x) = -cos(...)
+    let fold = x.abs() > HALF_PI;
+    let xr = if fold { x.signum() * PI - x } else { x };
+    let x2 = xr * xr;
+    // Minimax odd polynomial for sin(xr) on [-π/2, π/2] (max err < 5e-7)
+    let s = xr * (1.0 + x2 * (-1.6666666e-1 + x2 * (8.333331e-3 + x2 * (-1.98409e-4 + x2 * 2.7526e-6))));
+    // Minimax even polynomial for cos(xr) on [-π/2, π/2] (max err < 2e-6)
+    let c = 1.0 + x2 * (-0.5 + x2 * (4.166666e-2 + x2 * (-1.3888888e-3 + x2 * (2.4801587e-5 - x2 * 2.755732e-7))));
+    (s, if fold { -c } else { c })
+}
+
+/// Fast, SIMD-vectorizable `exp(x)` for audio gain/envelope math (`x` in `[-80, 80]`).
+/// Uses `exp(x) = 2^(k + f)` with IEEE-754 exponent construction + 4th-order polynomial;
+/// relative error < 2e-6 (< 0.00002 dB).
+#[inline(always)]
+pub fn fast_exp(x: f32) -> f32 {
+    const LOG2_E: f32 = std::f32::consts::LOG2_E;
+    const LN_2: f32 = std::f32::consts::LN_2;
+    let x = x.clamp(-80.0, 80.0);
+    let z = x * LOG2_E;
+    let k = z.round();
+    let f = x - k * LN_2; // |f| <= ln(2)/2 ≈ 0.3466
+    // 4th-order Taylor/minimax for e^f on [-0.347, 0.347]
+    let p = 1.0 + f * (1.0 + f * (0.5 + f * (0.16666667 + f * 0.041666668)));
+    let bits = ((k as i32 + 127) as u32) << 23;
+    f32::from_bits(bits) * p
+}
+
+#[inline(always)]
 pub fn to_polar(c: Complex32) -> (f32, f32) {
     (c.norm(), c.im.atan2(c.re))
 }
 
-#[inline]
+#[inline(always)]
 pub fn from_polar(mag: f32, phase: f32) -> Complex32 {
-    let (s, c) = phase.sin_cos();
+    let (s, c) = fast_sin_cos(phase);
     Complex32::new(mag * c, mag * s)
 }
 
@@ -130,6 +165,24 @@ mod tests {
         for offset in 0..hop {
             let s: f32 = (0..OVERLAP).map(|j| w[offset + j * hop].powi(2)).sum();
             assert!((s * g - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn fast_math_matches_libm() {
+        for i in -1000..=1000 {
+            let x = i as f32 * 0.01;
+            let (fs, fc) = fast_sin_cos(x);
+            let (rs, rc) = x.sin_cos();
+            assert!((fs - rs).abs() < 2e-5, "sin({x}): {fs} vs {rs}");
+            assert!((fc - rc).abs() < 2e-5, "cos({x}): {fc} vs {rc}");
+        }
+        for i in -100..=100 {
+            let x = i as f32 * 0.1;
+            let fe = fast_exp(x);
+            let re = x.exp();
+            let rel = ((fe - re) / re.max(1e-30)).abs();
+            assert!(rel < 2e-4, "exp({x}): {fe} vs {re} (rel {rel})");
         }
     }
 

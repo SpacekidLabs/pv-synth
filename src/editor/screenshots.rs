@@ -89,6 +89,8 @@ struct Scene {
     /// The library sound shown in the header, and whether the browser is open.
     sound: &'static str,
     browser: bool,
+    tab: Tab,
+    fx_slots: [u8; crate::fx::SLOTS],
 }
 
 #[test]
@@ -145,6 +147,20 @@ fn render_readme_screenshots() {
             focused: true,
             sound: "Weather",
             browser: false,
+            tab: Tab::Synth,
+            fx_slots: [0; crate::fx::SLOTS],
+        },
+        Scene {
+            file: "screenshot-fx.png",
+            defaults: ParamDefaults::default(),
+            playhead: 0.47,
+            voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
+            hovered_file: None,
+            focused: true,
+            sound: "Weather",
+            browser: false,
+            tab: Tab::Fx,
+            fx_slots: [1, 5, 2, 3, 0], // DIODE, PHASER, CHORUS, DELAY + empty slot
         },
         Scene {
             file: "screenshot-freeze.png",
@@ -165,6 +181,8 @@ fn render_readme_screenshots() {
             focused: false,
             sound: "Long Hold",
             browser: false,
+            tab: Tab::Synth,
+            fx_slots: [0; crate::fx::SLOTS],
         },
         Scene {
             file: "screenshot-drop.png",
@@ -175,6 +193,8 @@ fn render_readme_screenshots() {
             focused: true,
             sound: "",
             browser: false,
+            tab: Tab::Synth,
+            fx_slots: [0; crate::fx::SLOTS],
         },
         Scene {
             file: "screenshot-library.png",
@@ -191,6 +211,8 @@ fn render_readme_screenshots() {
             focused: true,
             sound: "Weather",
             browser: true,
+            tab: Tab::Synth,
+            fx_slots: [0; crate::fx::SLOTS],
         },
     ];
 
@@ -233,6 +255,7 @@ fn render_readme_screenshots() {
         shared.active_voices.store(scene.voices.len(), Ordering::Relaxed);
 
         let params = PvParams::from_defaults(scene.defaults);
+        *params.fx_slots.write().unwrap() = scene.fx_slots;
         if scene.defaults.gesture {
             let drag: Vec<(f64, f32)> = (0..200)
                 .map(|i| {
@@ -297,6 +320,8 @@ fn new_state() -> EditorState {
         recording: Vec::new(),
         library: Library::load(),
         browser: Browser::default(),
+        tab: Tab::Synth,
+        fx_ui: crate::fx_page::FxUiState::default(),
     }
 }
 
@@ -406,6 +431,7 @@ fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
     let setter = ParamSetter::new(&null);
     let mut state = new_state();
     state.browser.open = scene.browser;
+    state.tab = scene.tab;
     *params.sound_name.write().unwrap() = scene.sound.into();
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
@@ -590,6 +616,8 @@ fn render_site_screenshot() {
         focused: true,
         sound: Box::leak(sound.name.clone().into_boxed_str()),
         browser: false,
+        tab: Tab::Synth,
+        fx_slots: [0; crate::fx::SLOTS],
     };
     let image = render(&params, &shared, &scene);
     let out = std::env::var("PVSYNTH_SHOT").expect("PVSYNTH_SHOT=<file.png>");
