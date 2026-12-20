@@ -75,14 +75,27 @@ jobs:
           cat > "target/zip/$NAME/INSTALL.txt" <<'EOF'
           PV Synth for Windows (64-bit) - SpaceKidLabs
 
-          Copy the plugin you want into your plug-in folder, then rescan plug-ins in your DAW:
+          1. Copy the plugin into the standard plug-in folder (create the folder if it isn't there):
 
             PV Synth.vst3  ->  C:\Program Files\Common Files\VST3\
             PV Synth.clap  ->  C:\Program Files\Common Files\CLAP\
 
+          Use these folders, not one of your own: DAWs look in them by default.
+          Most DAWs want the .vst3. Ableton Live doesn't load .clap at all.
+
           For the factory sounds, copy the Sounds folder to:
 
             C:\ProgramData\SpaceKidLabs\PV Synth\Sounds
+
+          2. Open your DAW and rescan plug-ins. It shows up under SpaceKidLabs.
+
+            Ableton Live: Settings > Plug-Ins > turn on "Use VST3 Plug-in System Folders", then Rescan
+            FL Studio:    Options > Manage plugins > Find installed plugins
+            Reaper:       Options > Preferences > Plug-ins > VST (or CLAP) > Re-scan
+            Cubase:       Studio > VST Plug-in Manager > Rescan All
+
+          Still missing? Check the .vst3 sits straight in the VST3 folder, not inside another
+          folder from the zip, then rescan again.
 
           The plugins are not code-signed. If Windows blocks the zip, right-click it,
           choose Properties, tick "Unblock" and press OK before unzipping.
