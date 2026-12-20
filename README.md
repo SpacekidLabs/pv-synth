@@ -17,7 +17,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Polyphonic playback.** Up to 8 voices, pitch-shifted relative to a root note with peak-locked shifting. Includes attack/release, pitch bend and retrigger-at-position.
 - **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
-- **Signature FX tab.** Switch to **FX** in the header LCD to build a five-slot chain from SpaceKidLabs's five free signature effects (**DIODE**, **PHASER**, **CHORUS**, **DELAY**, **REVERB**) in any order, with calibrated gain staging and the on-screen piano still playable below.
+- **FX tab.** Five slots after the synth for SpaceKidLabs' five free effects (**DIODE**, **PHASER**, **CHORUS**, **DELAY**, **REVERB**), in any order. The on-screen piano stays playable below. With nothing in a slot PV Synth sounds as before.
 - **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
@@ -35,7 +35,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 You need a Mac (Apple Silicon or Intel) and a DAW that hosts VST3, CLAP or Audio Unit (AU) instruments, so Logic Pro and GarageBand work too. Windows test builds (VST3 + CLAP) are on the [windows-test](https://github.com/SpacekidLabs/pv-synth/releases/tag/windows-test) pre-release.
 
 1. Download `PV-Synth-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/pv-synth/releases).
-2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
+2. Open it and follow the installer. It is signed with SpaceKidLabs' Apple Developer ID and notarized by Apple.
 3. Rescan plugins in your DAW. PV Synth shows up as an instrument, by *SpaceKidLabs*.
 
 It installs the three plugins and the factory sounds' samples, and nothing else:
@@ -85,11 +85,11 @@ The gesture fills the loop region, so moving the region moves the gesture. Loop 
 
 ### FX tab
 
-Switch from **SYNTH** to **FX** in the top-right of the header LCD to open the five-slot signature effects rack. The on-screen piano stays playable at the bottom so you can audition notes while dialling in effects.
+Click **FX** at the top right of the screen (next to **SYNTH**). Five slots after the synth, empty until you add something. The on-screen piano stays below, so you can play while you set them.
 
-- Click any empty **+ ADD EFFECT** slot to add **DIODE** (asymmetric Si/Ge/LED clipping & odd harmonics), **PHASER** (sweeping all-pass notches with stage drift), **CHORUS** (analog BBD stereo chorus with golden motion), **DELAY** (tape, BBD, dub, reverse & bounce), or **REVERB** (room, hall, spring, bloom & moving space).
-- Drag a strip's header to reorder the chain, click **● ON / ○ OFF** to bypass, or **×** to remove it.
-- Every effect knob, mode, mix, and bypass switch is DAW-automatable and saved with both your DAW session and user `.pvsound` presets.
+- Click an empty slot (**+ ADD EFFECT**) to add **DIODE** (diode fuzz from ODD DIODE), **PHASER** (sweeping notches), **CHORUS** (bucket-brigade chorus), **DELAY** (tape, BBD, dub, reverse and bounce) or **REVERB** (room, hall, spring, bloom and moving).
+- Drag a strip by its name to change the order, click **ON / OFF** to bypass it, or **×** to take it out.
+- Every effect knob, mode, mix and on/off can be automated, and the rack is saved with the project and with your own `.pvsound` sounds.
 
 ### On-screen piano
 
