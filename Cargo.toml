@@ -56,6 +56,8 @@ clap-wrapper = { version = "=0.3.1", default-features = false, features = ["auv2
 cc = "1"
 
 [dev-dependencies]
+# Plays host to our own CLAP, to check that instances are freed (lib.rs).
+clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
 # Writes the README screenshots (see src/editor/screenshots.rs).
 png = "0.17"
 
@@ -82,7 +84,9 @@ strip = "none"
 [patch.crates-io]
 clap-wrapper = { path = "vendor/clap-wrapper" }
 
+# nih_plug: the editor no longer keeps its instance alive (see vendor/nih_plug/PVSYNTH-PATCH.md).
 [patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug = { path = "vendor/nih_plug" }
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 
 [patch."https://github.com/BillyDM/egui-baseview.git"]

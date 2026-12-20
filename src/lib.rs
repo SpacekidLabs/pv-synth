@@ -783,6 +783,8 @@ struct Gone;
 
 impl Drop for Gone {
     fn drop(&mut self) {
+        #[cfg(test)]
+        tests::DROPPED.fetch_add(1, Ordering::SeqCst);
         diag("drop: done");
     }
 }
@@ -1479,6 +1481,47 @@ clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {
+    /// Instances of the plugin that have been freed.
+    pub static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A host creates the CLAP and destroys it again: nothing of the instance may stay behind.
+    /// One that did kept its window and thread alive after the host unloaded the plugin, which
+    /// crashed pluginval on Windows (website#269). The VST3 wrapper has the same code.
+    #[test]
+    fn destroying_an_instance_frees_it() {
+        use clap_sys::{factory::plugin_factory::*, host::clap_host, version::CLAP_VERSION};
+        use std::ptr::{null, null_mut};
+
+        unsafe extern "C" fn extension(_: *const clap_host, _: *const std::ffi::c_char) -> *const std::ffi::c_void {
+            null()
+        }
+        unsafe extern "C" fn request(_: *const clap_host) {}
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: null_mut(),
+            name: c"test".as_ptr(),
+            vendor: c"test".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"1".as_ptr(),
+            get_extension: Some(extension),
+            request_restart: Some(request),
+            request_process: Some(request),
+            request_callback: Some(request),
+        };
+        unsafe {
+            let entry = &crate::clap_entry;
+            assert!(entry.init.unwrap()(c"".as_ptr()));
+            let factory = entry.get_factory.unwrap()(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+            let id = (*(*factory).get_plugin_descriptor.unwrap()(factory, 0)).id;
+            let before = DROPPED.load(Ordering::SeqCst);
+            let plugin = (*factory).create_plugin.unwrap()(factory, &host, id);
+            assert!((*plugin).init.unwrap()(plugin));
+            (*plugin).destroy.unwrap()(plugin);
+            assert_eq!(DROPPED.load(Ordering::SeqCst), before + 1, "the destroyed instance is still alive");
+            entry.deinit.unwrap()();
+        }
+    }
+
 
     #[test]
     fn gain_knob_bottom_is_silence() {

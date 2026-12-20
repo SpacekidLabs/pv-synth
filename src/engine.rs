@@ -2386,8 +2386,9 @@ mod tests {
         let early: Vec<f32> = (0..4_800).map(|_| e.next_frame(&p, &env)[0]).collect();
         let f = zc_freq(&early, sr);
         assert!(f > 450.0 && f < 800.0, "early {f}");
-        // ...and after the glide it is there.
-        for _ in 0..24_000 {
+        // ...and after the glide it is there. The glide time gets it 95 % of the way, so wait
+        // two more: any earlier and it is still a few Hz flat (website#269).
+        for _ in 0..48_000 {
             e.next_frame(&p, &env);
         }
         let late: Vec<f32> = (0..9_600).map(|_| e.next_frame(&p, &env)[0]).collect();

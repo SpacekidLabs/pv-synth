@@ -1,6 +1,6 @@
 # Third-party components
 
-- NIH-plug: ISC. Pinned to de421011f41a6d10fc8c7a6084e4f4dee0143683. https://github.com/robbert-vdh/nih-plug
+- NIH-plug: ISC. Pinned to de421011f41a6d10fc8c7a6084e4f4dee0143683. `nih_plug` and `nih_plug_derive` are vendored in `vendor/nih_plug/` with one fix, and `nih_plug_egui` in `vendor/nih_plug_egui/` with small changes (see their `PVSYNTH-PATCH.md`). https://github.com/robbert-vdh/nih-plug
 - vst3-sys (selected by NIH-plug): GPL-3.0-or-later. This is why the plugins are distributed under the GPL. https://github.com/robbert-vdh/vst3-sys
 - egui: MIT or Apache-2.0. https://github.com/emilk/egui
 - egui-baseview: MIT, copyright Billy Messenger. Vendored in `vendor/egui-baseview/` with its licence and small changes marked `PVSYNTH patch`. https://github.com/BillyDM/egui-baseview
