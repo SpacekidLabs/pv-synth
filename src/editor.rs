@@ -696,7 +696,7 @@ fn waveform(
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Drop an audio file here  ·  or click Load sample…",
+            if cfg!(target_os = "linux") { "Click Load sample… to open an audio file" } else { "Drop an audio file here  ·  or click Load sample…" },
             FontId::proportional(15.0),
             SCREEN_DIM,
         );
@@ -1329,7 +1329,8 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 set(setter, &params.freeze, !frozen);
             }
             loop_mode_button(ui, setter, &params.loop_mode);
-            // Sample A (sample B comes by dropping a file on this line).
+            // Sample A. Sample B: drop a file on the B strip, or click it (the only way on Linux, where
+            // baseview has no file drop yet, pv-synth#36).
             if screen_button(ui, "LOAD SAMPLE…", false).clicked() && !loading {
                 open_dialog(ui.ctx(), false);
             }
@@ -1343,7 +1344,10 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
             let info = shared.info_b.lock().unwrap();
             let has_b = !info.overview.is_empty();
             // B's waveform, with where it's read (it follows A's playhead by relative position).
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 22.0), Sense::hover());
+            let (rect, strip) = ui.allocate_exact_size(Vec2::new(200.0, 22.0), Sense::click());
+            if strip.on_hover_text("Click to load sample B (Morph)").clicked() && !loading {
+                open_dialog(ui.ctx(), true);
+            }
             let painter = ui.painter_at(rect);
             if has_b {
                 let n = info.overview.len() as f32;
@@ -1363,7 +1367,7 @@ fn sample_b(ui: &mut egui::Ui, setter: &ParamSetter, params: &PvParams, shared: 
                 painter.text(
                     rect.left_center(),
                     Align2::LEFT_CENTER,
-                    "Drop a second sample here to morph",
+                    if cfg!(target_os = "linux") { "Click to load a second sample to morph" } else { "Drop or click: a second sample to morph" },
                     FontId::proportional(11.0),
                     SCREEN_FAINT,
                 );
