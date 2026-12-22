@@ -723,7 +723,12 @@ OSStatus WrapAsAUV2::GetProperty(AudioUnitPropertyID inID, AudioUnitScope inScop
 
         char buf[200];
         auto p = (AudioUnitParameterStringFromValue *)(outData);
-        double value = *p->inValue;
+        // SpaceKidLabs: a null inValue asks for the parameter's current value (PATCH.md)
+        double value = 0;
+        if (p->inValue)
+          value = *p->inValue;
+        else if (!_plugin->_ext._params->get_value(_plugin->_plugin, p->inParamID, &value))
+          return kAudioUnitErr_InvalidParameter;
         if (_plugin->_ext._params->value_to_text(_plugin->_plugin, p->inParamID, value, buf, 200))
         {
           p->outString = CFStringCreateWithCString(NULL, buf, kCFStringEncodingUTF8);
