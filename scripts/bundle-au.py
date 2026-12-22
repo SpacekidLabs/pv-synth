@@ -17,7 +17,15 @@ out = root / 'target' / 'bundled' / 'PV Synth.component'
 
 shutil.rmtree(out, ignore_errors=True)
 (out / 'Contents' / 'MacOS').mkdir(parents=True)
-shutil.copy2(lib, out / 'Contents' / 'MacOS' / 'PV Synth')
+# The VST3 and CLAP are this same library, so they carry the AU's window class too. macOS keeps one class
+# of each name per app: with the VST3 loaded first, the host found that one, not ours, and the AU had no
+# window. So the AU's copy gets a name of its own, of the same length.
+code = lib.read_bytes()
+shared, own = b'wrapAsAUV2_cocoaUI_', b'wrapInAUV2_cocoaUI_'
+assert len(shared) == len(own) and code.count(shared), 'the AU window class is not where it was: see vendor/clap-wrapper/build.rs'
+binary = out / 'Contents' / 'MacOS' / 'PV Synth'
+shutil.copy2(lib, binary)
+binary.write_bytes(code.replace(shared, own))
 major, minor, patch = (int(n) for n in version.split('.'))
 info = dict(
     CFBundleDevelopmentRegion='English', CFBundleIdentifier='com.spacekidlabs.pvsynth.component',
