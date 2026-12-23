@@ -93,16 +93,24 @@ impl<T: Send + 'static, E: MainThreadExecutor<T> + 'static> WorkerThread<T, E> {
 
 impl<T, E> Drop for WorkerThread<T, E> {
     fn drop(&mut self) {
-        // The thread is shut down and joined when the handle is dropped
-        self.tasks_sender
-            .send(Message::Shutdown)
-            .expect("Failed while sending worker thread shutdown request");
-        self.join_handle
-            .take()
-            // Only possible if the WorkerThread got dropped twice, somehow?
-            .expect("Missing Worker thread JoinHandle")
-            .join()
-            .expect("Worker thread panicked");
+        // PATCH: nothing in here may panic, that would abort the host (see PVSYNTH-PATCH.md)
+        let Some(join_handle) = self.join_handle.take() else {
+            return;
+        };
+
+        // If the last instance was removed while the worker was still running one of its tasks, then
+        // the worker held the last reference to it and we are on the worker thread now. A thread
+        // cannot join itself. The worker stops by itself once `tasks_sender` is dropped.
+        if join_handle.thread().id() == thread::current().id() {
+            return;
+        }
+
+        // The thread is shut down and joined when the handle is dropped. Sending only fails when the
+        // worker has already ended.
+        let _ = self.tasks_sender.send(Message::Shutdown);
+        if join_handle.join().is_err() {
+            nih_error!("The background worker thread had panicked");
+        }
     }
 }
 
@@ -146,13 +154,8 @@ where
         match tasks_receiver.recv() {
             Ok(Message::Task((task, executor))) => match executor.upgrade() {
                 Some(e) => e.execute(task, true),
-                None => {
-                    nih_trace!(
-                        "Received a new task but the executor is no longer alive, shutting down \
-                         worker"
-                    );
-                    return;
-                }
+                // PATCH: this used to end the worker, but other instances may still be using it
+                None => nih_trace!("Skipping a task, its executor is no longer alive"),
             },
             Ok(Message::Shutdown) => return,
             Err(err) => {
@@ -163,5 +166,99 @@ where
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Every test has its own `N`, and with that its own worker thread.
+    struct Executor<const N: usize>(channel::Sender<u32>);
+
+    impl<const N: usize> MainThreadExecutor<u32> for Executor<N> {
+        fn execute(&self, task: u32, _is_gui_thread: bool) {
+            if task == 0 {
+                panic!("A task that panics");
+            }
+            thread::sleep(Duration::from_millis(50));
+            let _ = self.0.send(task);
+        }
+    }
+
+    type Instance<const N: usize> = (Arc<Executor<N>>, BackgroundThread<u32, Executor<N>>);
+
+    fn instance<const N: usize>() -> (Instance<N>, channel::Receiver<u32>) {
+        let (sender, receiver) = channel::unbounded();
+        let executor = Arc::new(Executor(sender));
+        let background_thread = BackgroundThread::get_or_create(Arc::downgrade(&executor));
+        ((executor, background_thread), receiver)
+    }
+
+    #[test]
+    fn removing_the_last_instance_with_tasks_queued() {
+        let ((executor, background_thread), _receiver) = instance::<1>();
+        for task in 1..10 {
+            assert!(background_thread.schedule(task));
+        }
+        drop(executor);
+        thread::sleep(Duration::from_millis(100));
+        drop(background_thread);
+    }
+
+    #[test]
+    fn other_instances_keep_their_worker() {
+        let ((executor, background_thread), _receiver) = instance::<2>();
+        let (other, other_receiver) = instance::<2>();
+        for task in 1..5 {
+            assert!(background_thread.schedule(task));
+        }
+        drop(executor);
+        drop(background_thread);
+        thread::sleep(Duration::from_millis(100));
+        assert!(other.1.schedule(7));
+        assert_eq!(other_receiver.recv_timeout(Duration::from_secs(5)), Ok(7));
+    }
+
+    #[test]
+    fn removing_an_instance_after_a_task_panicked() {
+        let ((_executor, background_thread), _receiver) = instance::<3>();
+        assert!(background_thread.schedule(0));
+        thread::sleep(Duration::from_millis(100));
+        drop(background_thread);
+    }
+
+    /// The instance owns its `BackgroundThread`, as the wrappers do.
+    struct Owner(
+        Mutex<Option<BackgroundThread<u32, Owner>>>,
+        channel::Sender<bool>,
+    );
+
+    impl MainThreadExecutor<u32> for Owner {
+        fn execute(&self, _task: u32, _is_gui_thread: bool) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            let on_worker = thread::current().name() == Some("bg-worker");
+            drop(self.0.lock().take());
+            let _ = self.1.send(on_worker);
+        }
+    }
+
+    #[test]
+    fn removing_the_last_instance_while_its_task_runs() {
+        let (sender, receiver) = channel::unbounded();
+        let owner = Arc::new(Owner(Mutex::new(None), sender));
+        let background_thread = BackgroundThread::get_or_create(Arc::downgrade(&owner));
+        assert!(background_thread.schedule(1));
+        *owner.0.lock() = Some(background_thread);
+        thread::sleep(Duration::from_millis(50));
+        drop(owner);
+        // Dropped on the worker thread, without panicking or hanging
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 }
