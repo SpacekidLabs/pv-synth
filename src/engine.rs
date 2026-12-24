@@ -517,6 +517,8 @@ pub struct Engine {
     drone_on: bool,
     /// Where notes get their tuning; equal temperament without a connected master.
     tuning: Option<Box<dyn TuningSource>>,
+    /// The note the drone sounds at (Root and Pitch), for the master to tune; fractional.
+    drone_key: f32,
     /// Pitch-bend ratio applied to every voice.
     bend_ratio: f32,
     /// Mono: one note voice; a new note while one is held moves that voice (legato).
@@ -603,6 +605,7 @@ impl Engine {
             master_counter: 0,
             drone_on: false,
             tuning: None,
+            drone_key: 60.0,
             bend_ratio: 1.0,
             mono: false,
             glide: 0.0,
@@ -796,7 +799,12 @@ impl Engine {
     /// master. Returns whether there is one.
     pub fn refresh_tuning(&mut self) -> bool {
         let connected = self.tuning.as_mut().is_some_and(|t| t.connected());
-        for v in self.voices.iter_mut().filter(|v| v.active && v.note != DRONE_NOTE) {
+        let drone = self.drone_tuning();
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            if v.note == DRONE_NOTE {
+                v.tune = drone;
+                continue;
+            }
             v.tune = match &mut self.tuning {
                 Some(t) if connected => {
                     tuning::retuning(t.frequency(v.note, mts_channel(v.channel)), v.note)
@@ -805,6 +813,25 @@ impl Engine {
             };
         }
         connected
+    }
+
+    /// The note the drone plays the sample at. Call before `set_drone` and `refresh_tuning`.
+    pub fn set_drone_key(&mut self, key: f32) {
+        self.drone_key = key;
+    }
+
+    /// The drone in the master's tuning: as the note it's on, and between two notes, between
+    /// theirs, so that turning Pitch never jumps.
+    fn drone_tuning(&mut self) -> f32 {
+        let below = self.drone_key.clamp(0.0, 126.0).floor();
+        let part = (self.drone_key - below).clamp(0.0, 1.0);
+        let Some(master) = self.tuning.as_mut() else { return 1.0 };
+        if !master.connected() {
+            return 1.0;
+        }
+        let mut of = |note: u8| tuning::retuning(master.frequency(note, tuning::NO_CHANNEL), note);
+        let (a, b) = (of(below as u8), of(below as u8 + 1));
+        a * (b / a).powf(part)
     }
 
     /// Poly or Mono, and the glide time in seconds.
@@ -832,7 +859,8 @@ impl Engine {
             // A one-shot drone stays silent after its end until it's scrubbed or switched on again.
             (true, None) if self.master.done && p.loop_mode == LoopMode::OneShot && !switched_on => {}
             (true, None) => {
-                self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, 1.0, None, p);
+                let tune = self.drone_tuning();
+                self.start_voice(DRONE_NOTE, 0, None, 1.0, 1.0, tune, None, p);
             }
             (false, Some(i)) => self.voices[i].releasing = true,
             // Re-open a drone that was fading out.
@@ -1271,7 +1299,7 @@ impl Engine {
         let s = &mut self.scratch;
         let tables = &mut self.tables[self.size_idx];
         let own = if v.note == DRONE_NOTE {
-            2f32.powf(p.drone_pitch / 12.0)
+            2f32.powf(p.drone_pitch / 12.0) * v.tune
         } else {
             let target = v.ratio * v.tune;
             if glide <= 0.0 {
@@ -2327,6 +2355,38 @@ mod tests {
         // The editor's keyboard too, with no channel.
         play(&mut e, 64, 16);
         near(hz(&mut e), 64.0);
+    }
+
+    /// Its tuning goes 10 cents further with every note above 60.
+    struct Stretched;
+    impl TuningSource for Stretched {
+        fn frequency(&mut self, note: u8, _: i8) -> f64 {
+            440.0 * 2f64.powf((note as f64 - 69.0 + (note as f64 - 60.0) * 0.1) / 12.0)
+        }
+        fn should_filter(&mut self, _: u8, _: i8) -> bool {
+            false
+        }
+        fn connected(&mut self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn the_drone_follows_the_tuning_master_like_the_note_it_is_on() {
+        let sr = 48_000.0;
+        // (semitones from Root, where the master puts that)
+        for (pitch, expected) in [(0.0, 0.0f32), (5.0, 5.5), (7.0, 7.7), (6.5, 7.15), (-10.0, -11.0)] {
+            let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+            e.set_tuning(Box::new(Stretched));
+            let mut p = params(1.0, false);
+            p.drone_pitch = pitch;
+            e.set_drone_key(60.0 + pitch);
+            e.set_drone(true, &p);
+            e.refresh_tuning();
+            let out: Vec<f32> = (0..60_000).map(|_| e.next_frame(&p, &EnvParams::INSTANT)[0]).collect();
+            let hz = zc_freq(&out[8_000..56_000], sr);
+            assert!((hz - 440.0 * 2f32.powf(expected / 12.0)).abs() < 2.0, "{pitch}: {hz}");
+        }
     }
 
     #[test]

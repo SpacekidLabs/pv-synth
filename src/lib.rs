@@ -1338,6 +1338,7 @@ impl Plugin for PvSynth {
             self.sample_rate,
         );
         let notes_mode = self.params.mode.value() == PlayMode::Notes;
+        self.engine.set_drone_key(self.params.root_note.value() as f32 + hop.drone_pitch);
         self.engine.set_drone(!notes_mode, &hop);
         if !notes_mode {
             // Leaving Notes mode releases anything still held.

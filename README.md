@@ -21,7 +21,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **MOD tab.** Two LFOs, an envelope, 16 steps, random, the recorded gesture, velocity and the mod wheel, on 13 targets in one matrix.
 - **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
-- **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
+- **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. The drone follows it too. Without one everything plays in equal temperament.
 - **Velocity** can move a note's start, smear it, change its brightness or morph it, in either direction.
 - **Drag and drop** WAV, FLAC, AIFF, MP3 or OGG files straight onto the window.
 - **Drone mode.** One always-on voice, tunable and bendable, with no MIDI notes needed (the Mode parameter, from your DAW).
