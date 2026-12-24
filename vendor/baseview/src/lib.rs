@@ -12,6 +12,8 @@ mod mouse_cursor;
 mod window;
 mod window_info;
 mod window_open_options;
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod xdnd;
 
 #[cfg(feature = "opengl")]
 pub mod gl;

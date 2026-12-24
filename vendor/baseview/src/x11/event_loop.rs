@@ -1,3 +1,4 @@
+use crate::x11::drag_n_drop::DropTarget;
 use crate::x11::keyboard::{convert_key_press_event, convert_key_release_event, key_mods};
 use crate::x11::{ParentHandle, Window, WindowInner};
 use crate::{
@@ -18,6 +19,9 @@ pub(super) struct EventLoop {
     new_physical_size: Option<PhySize>,
     frame_interval: Duration,
     event_loop_running: bool,
+
+    // PVSYNTH patch: file drops.
+    drop_target: DropTarget,
 }
 
 impl EventLoop {
@@ -32,6 +36,7 @@ impl EventLoop {
             frame_interval: Duration::from_millis(15),
             event_loop_running: false,
             new_physical_size: None,
+            drop_target: DropTarget::new(),
         }
     }
 
@@ -106,6 +111,8 @@ impl EventLoop {
                 }
             }
 
+            self.drop_target.tick(&self.window, &mut *self.handler);
+
             // Check if the parents's handle was dropped (such as when the host
             // requested the window to close)
             //
@@ -155,6 +162,9 @@ impl EventLoop {
             // window
             ////
             XEvent::ClientMessage(event) => {
+                if self.drop_target.client_message(&self.window, &mut *self.handler, &event) {
+                    return;
+                }
                 if event.format == 32
                     && event.data.as_data32()[0]
                         == self.window.xcb_connection.atoms.WM_DELETE_WINDOW
@@ -163,7 +173,16 @@ impl EventLoop {
                 }
             }
 
-            XEvent::ConfigureNotify(event) => {
+            XEvent::SelectionNotify(event) => {
+                self.drop_target.selection_notify(&self.window, &mut *self.handler, &event);
+            }
+
+            XEvent::DestroyNotify(event) => {
+                self.drop_target.window_destroyed(&self.window, &mut *self.handler, event.window);
+            }
+
+            // During a drag, these also come for the window the files are dragged from.
+            XEvent::ConfigureNotify(event) if event.window == self.window.window_id => {
                 let new_physical_size = PhySize::new(event.width as u32, event.height as u32);
 
                 if self.new_physical_size.is_some()
@@ -282,6 +301,8 @@ impl EventLoop {
     }
 
     fn handle_must_close(&mut self) {
+        self.drop_target.cancel(&self.window, &mut *self.handler);
+
         self.handler.on_event(
             &mut crate::Window::new(Window { inner: &self.window }),
             Event::Window(WindowEvent::WillClose),

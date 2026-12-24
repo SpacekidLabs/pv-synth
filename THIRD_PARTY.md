@@ -4,7 +4,7 @@
 - vst3-sys (selected by NIH-plug): GPL-3.0-or-later. This is why the plugins are distributed under the GPL. https://github.com/robbert-vdh/vst3-sys
 - egui: MIT or Apache-2.0. https://github.com/emilk/egui
 - egui-baseview: MIT, copyright Billy Messenger. Vendored in `vendor/egui-baseview/` with its licence and small changes marked `PVSYNTH patch`. https://github.com/BillyDM/egui-baseview
-- baseview: MIT or Apache-2.0. https://github.com/RustAudio/baseview
+- baseview: MIT or Apache-2.0. Vendored in `vendor/baseview/` with its licences and file drops on Linux added (see its `PVSYNTH-PATCH.md`). https://github.com/RustAudio/baseview
 - Symphonia (audio decoding): MPL-2.0, used unmodified. The source of the exact versions is on crates.io, and the repository is https://github.com/pdeljanov/Symphonia. The published 0.5 crates leave out the licence file, so its text is in `licenses/MPL-2.0.txt`.
 - RustFFT, RealFFT: MIT or Apache-2.0 (RustFFT), MIT (RealFFT). https://github.com/ejmahler/RustFFT, https://github.com/HEnquist/realfft
 - The AU (macOS): the clap-wrapper crate 0.3.1 (MIT or Apache-2.0), which compiles free-audio clap-wrapper and the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0) and ghc::filesystem (MIT) into the library. Vendored in `vendor/clap-wrapper/` with one line changed (see its `PATCH.md`). https://github.com/blepfx/clap-wrapper-rs

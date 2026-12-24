@@ -95,7 +95,7 @@ impl Drop for ParentHandle {
 
 pub(crate) struct WindowInner {
     pub(crate) xcb_connection: XcbConnection,
-    window_id: XWindow,
+    pub(crate) window_id: XWindow,
     pub(crate) window_info: WindowInfo,
     visual_id: Visualid,
     mouse_cursor: Cell<MouseCursor>,
@@ -252,6 +252,9 @@ impl<'a> Window<'a> {
             AtomEnum::ATOM,
             &[xcb_connection.atoms.WM_DELETE_WINDOW],
         )?;
+
+        // PVSYNTH patch: file drops.
+        super::drag_n_drop::announce(&xcb_connection, window_id)?;
 
         xcb_connection.conn.flush()?;
 
