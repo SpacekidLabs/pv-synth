@@ -481,6 +481,26 @@ fn new_state() -> EditorState {
     }
 }
 
+/// Picking a factory sound sets every control it names to just that value.
+#[test]
+fn factory_sounds_arrive_as_they_were_made() {
+    for sound in library::factory() {
+        let plugin = PvSynth::default();
+        let params = PvParams::default();
+        let null = NullContext::default();
+        library::apply(&sound, &params, &ParamSetter::new(&null), &plugin.shared, &|_| {}).unwrap();
+        let sets = null.sets.lock().unwrap();
+        for (id, ptr, _) in params.param_map() {
+            let set = sets.iter().rfind(|s| s.0 == ptr).map(|s| s.1);
+            let now = unsafe { ptr.preview_plain(set.unwrap_or(ptr.default_normalized_value())) };
+            let want = sound.params.get(&id).copied().unwrap_or(unsafe { ptr.default_plain_value() });
+            assert!((now - want).abs() <= 1e-3 * want.abs().max(1.0), "{}: {id} is {now}, not {want}", sound.name);
+        }
+        assert_eq!(*params.fx_slots.read().unwrap(), sound.fx_slots, "{}", sound.name);
+        assert_eq!(params.sample_b.read().unwrap().path.is_some(), sound.sample_b.is_some(), "{}", sound.name);
+    }
+}
+
 #[test]
 fn dragging_the_waveform_moves_the_handles_or_the_position() {
     let plugin = loaded_plugin();

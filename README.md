@@ -19,7 +19,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
 - **FX tab.** Five slots after the synth for SpaceKidLabs' five free effects (**DIODE**, **PHASER**, **CHORUS**, **DELAY**, **REVERB**), in any order. The on-screen piano stays playable below. With nothing in a slot PV Synth sounds as before.
 - **MOD tab.** Two LFOs, an envelope, 16 steps, random, the recorded gesture, velocity and the mod wheel, on 13 targets in one matrix.
-- **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
+- **Sounds.** 40 factory sounds. 24 are one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY); 16 more use the MOD tab for rhythms, basses, plucks and moving chords. And your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. The drone follows it too. Without one everything plays in equal temperament.
 - **Velocity** can move a note's start, smear it, change its brightness or morph it, in either direction.
