@@ -399,16 +399,43 @@ pub fn capture(name: &str, params: &PvParams) -> Option<Sound> {
     })
 }
 
+/// A name a sound can be saved under: without the spaces and dots at its end, which Windows drops
+/// from file names, and not one Windows keeps for itself. The same on every system, so that a
+/// sound can move between them (pv-synth#37).
+pub fn check_name(name: &str) -> Result<String, String> {
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    if name.is_empty() {
+        return Err("Type a name".into());
+    }
+    // CON, con and CON.old are all the console.
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_uppercase();
+    let numbered = |s: &str| {
+        let mut rest = s.chars();
+        matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$")
+        || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(numbered))
+    {
+        return Err(format!("“{name}” can't be used on Windows"));
+    }
+    Ok(name.to_string())
+}
+
+/// A sound's file, without the folder.
+fn file_name(name: &str) -> Result<String, String> {
+    let safe: String = check_name(name)?
+        .chars()
+        .map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '-' } else { c })
+        .collect();
+    Ok(format!("{safe}.{USER_EXTENSION}"))
+}
+
 /// Save a user sound, replacing one of the same name. Returns its file.
 pub fn save_user(sound: &Sound) -> Result<PathBuf, String> {
+    let file = file_name(&sound.name)?;
     let dir = user_dir().ok_or("no folder for user sounds")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
-    let safe: String = sound
-        .name
-        .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
-        .collect();
-    let file = dir.join(format!("{}.{USER_EXTENSION}", safe.trim()));
+    let file = dir.join(file);
     let text = serde_json::to_string(sound).map_err(|e| e.to_string())?;
     std::fs::write(&file, text).map_err(|e| format!("can't save {}: {e}", file.display()))?;
     Ok(file)
@@ -428,6 +455,26 @@ mod tests {
         for s in &sounds {
             assert!(s.sample.is_some(), "{} has no sample", s.name);
             assert!(!s.category.is_empty(), "{} has no category", s.name);
+        }
+    }
+
+    #[test]
+    fn names_work_as_files_on_every_system() {
+        for (typed, file) in [
+            ("Rain", "Rain.pvsound"),
+            ("  Rain. . ", "Rain.pvsound"),
+            ("Rain v1.2", "Rain v1.2.pvsound"),
+            ("a/b\\c:d*?\"<>|\t!", "a-b-c-d-------!.pvsound"),
+            ("Console", "Console.pvsound"),
+            ("COM10", "COM10.pvsound"),
+            ("COM", "COM.pvsound"),
+            ("Null", "Null.pvsound"),
+            ("Гроза ☂", "Гроза ☂.pvsound"),
+        ] {
+            assert_eq!(file_name(typed).as_deref(), Ok(file), "{typed:?}");
+        }
+        for typed in ["", " . ", "CON", "con", "Nul", "aux.old", "PRN .x", "COM1", "lpt9", "COM¹", "NUL.", " con "] {
+            assert!(file_name(typed).is_err(), "{typed:?}");
         }
     }
 

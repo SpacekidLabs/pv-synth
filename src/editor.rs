@@ -1839,12 +1839,13 @@ fn browser_contents(
             let save = (!name.trim().is_empty() && screen_button(ui, "SAVE", false).clicked()) || enter;
             let cancel = ui.button("Cancel").clicked();
             if save && !name.trim().is_empty() {
-                let name = name.trim().to_string();
-                let result = library::capture(&name, params)
-                    .ok_or_else(|| "Load a sample first".to_string())
-                    .and_then(|sound| library::save_user(&sound));
+                let result = library::check_name(name).and_then(|name| {
+                    let sound = library::capture(&name, params).ok_or("Load a sample first")?;
+                    library::save_user(&sound)?;
+                    Ok(name)
+                });
                 match result {
-                    Ok(_) => {
+                    Ok(name) => {
                         *params.sound_name.write().unwrap() = name.clone();
                         st.library = Library::load();
                         st.browser.saving = None;
