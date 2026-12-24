@@ -143,11 +143,7 @@ where
                     }
                 }
 
-                // For now, just always redraw. Most plugin GUIs have meters, and those almost always
-                // need a redraw. Later we can try to be a bit more sophisticated about this. Without
-                // this we would also have a blank GUI when it gets first opened because most DAWs open
-                // their GUI while the window is still unmapped.
-                egui_ctx.request_repaint();
+                // Pace patch: no redraw on every tick. egui-baseview decides (see its pace.rs).
                 (update)(egui_ctx, &setter, &mut state.write());
             },
         );

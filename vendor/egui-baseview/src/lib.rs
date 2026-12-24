@@ -1,3 +1,4 @@
+mod pace;
 mod renderer;
 mod translate;
 mod window;

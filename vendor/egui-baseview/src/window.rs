@@ -108,7 +108,8 @@ where
     points_per_pixel: f32,
     bg_color: Rgba,
     close_requested: bool,
-    repaint_after: Option<Instant>,
+    /// When the next pass is due (pace patch).
+    pace: crate::pace::Pace,
     #[cfg(target_os = "windows")]
     was_typing: bool,
 }
@@ -216,7 +217,7 @@ where
             scale_policy: open_settings.scale_policy,
             bg_color,
             close_requested,
-            repaint_after: Some(start_time),
+            pace: crate::pace::Pace::new(start_time),
             #[cfg(target_os = "windows")]
             was_typing: false,
         }
@@ -401,6 +402,13 @@ where
                 self.egui_input.events.push(egui::Event::PointerMoved(pos));
             }
         }
+        // Pace patch: nothing came in and no pass is due, so this tick costs nothing.
+        let now = Instant::now();
+        if !self.egui_input.events.is_empty() {
+            self.pace.wake(now);
+        } else if !self.pace.due(now) {
+            return;
+        }
         self.egui_input.screen_rect = Some(calculate_screen_rect(
             self.physical_size,
             self.points_per_pixel / zoom,
@@ -444,14 +452,15 @@ where
             }
         }
 
-        let now = Instant::now();
-        let do_repaint_now = if let Some(t) = self.repaint_after {
-            now >= t || viewport_output.repaint_delay.is_zero()
-        } else {
-            viewport_output.repaint_delay.is_zero()
-        };
-
-        if do_repaint_now {
+        // Pace patch: draws what is new, and plans the next pass.
+        let look = (
+            [self.physical_size.width, self.physical_size.height],
+            self.pixels_per_point * zoom,
+            self.bg_color.to_array(),
+        );
+        let asked = viewport_output.repaint_delay;
+        let new_textures = !full_output.textures_delta.is_empty();
+        if self.pace.passed(Instant::now(), &full_output.shapes, new_textures, look, asked) {
             self.renderer.render(
                 #[cfg(feature = "opengl")]
                 window,
@@ -461,11 +470,6 @@ where
                 &mut self.egui_ctx,
                 &mut full_output,
             );
-
-            self.repaint_after = None;
-        } else if let Some(repaint_after) = now.checked_add(viewport_output.repaint_delay) {
-            // Schedule to repaint after the requested time has elapsed.
-            self.repaint_after = Some(repaint_after);
         }
 
         for command in full_output.platform_output.commands {
@@ -516,6 +520,8 @@ where
     }
 
     fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus {
+        // Pace patch: whatever comes in is shown at the next tick.
+        self.pace.wake(Instant::now());
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {
@@ -769,7 +775,7 @@ where
                     viewport_info.inner_rect = Some(screen_rect);
 
                     // Schedule to repaint on the next frame.
-                    self.repaint_after = Some(Instant::now());
+                    self.pace.wake(Instant::now());
                 }
                 baseview::WindowEvent::Focused => {
                     self.egui_input

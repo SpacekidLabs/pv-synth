@@ -7,3 +7,7 @@ Source: https://github.com/BillyDM/egui-baseview (the revision nih_plug_egui pin
 - **Zoom** (same as GENDY's): egui's zoom factor (`Context::set_zoom_factor`) is honoured. The screen rect, pointer positions and pixel scroll deltas are divided by it, and rendering uses the native pixels per point times the zoom. PV Synth sets the zoom from the window width, so the whole editor scales when the window is resized. When the zoom changes while the pointer is still, egui's pointer position is moved to match.
 
 Windows keyboard focus: the window takes focus only while a text field is being edited and hands it back to the host window afterwards (`src/windows_focus.rs`), so the DAW keeps the spacebar and the computer keyboard. Upstream's `windows_keyboard_workaround` grabbed focus after every click.
+
+# Pace patch
+
+The window is no longer worked out and drawn on every tick of its timer (66 times a second). `src/pace.rs` decides: at once after the mouse, a key, a drop or a resize; as fast as the editor asks while the picture changes; about ten times a second once nothing has moved for 0.4 s. A picture that didn't change goes to the GPU only twice a second. The vendored nih_plug_egui no longer asks for a redraw on every tick. Tests: `cargo test -p egui-baseview`.
