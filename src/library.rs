@@ -623,6 +623,7 @@ mod factory_tools {
             velocity_start: p("vel_start"),
             velocity_smear: p("vel_smear"),
             velocity_bright: p("vel_bright"),
+            ..Default::default()
         };
         let (attack, release) = std::env::var("PVSYNTH_SONG_ENV")
             .ok()
@@ -785,6 +786,7 @@ mod factory_tools {
                 velocity_start: p("vel_start"),
                 velocity_smear: p("vel_smear"),
                 velocity_bright: p("vel_bright"),
+                ..Default::default()
             };
             let hop = HopParams { morph_shift: shift, ..hop };
             let env = EnvParams::from_ms(p("attack"), p("release"), RATE);

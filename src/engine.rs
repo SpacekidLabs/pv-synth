@@ -7,6 +7,7 @@
 
 use crate::analysis::{Analysis, ENV_POINTS};
 use crate::gesture::{self, PATH_POINTS};
+use crate::modulation::{self, Clock, Modulation, Runner, SOURCES};
 use crate::stft::{self, Fft, FFT_SIZES, MAX_FFT_SIZE};
 use crate::tuning::{self, TuningSource};
 use crate::LoopMode;
@@ -33,6 +34,11 @@ pub const MAX_UNISON: usize = 4;
 /// How far each further unison copy reads behind the one before it, in analysis frames (about
 /// 3 ms at the default size), so the copies don't start in step.
 const UNISON_OFFSET_FRAMES: f64 = 0.3;
+/// The MOD page's gain and effect amounts slide this long, so a jump doesn't click.
+const MOD_SLIDE_SECONDS: f32 = 0.002;
+/// A POSITION that jumps this many frames in one hop starts the new place with its own phases,
+/// as a scrub does.
+const JUMP_FRAMES: f64 = 8.0;
 
 /// Per-hop control values (read from plugin parameters once per block).
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +88,10 @@ pub struct HopParams {
     pub velocity_morph: f32,
     /// Semitones B moves by to sit at A's pitch.
     pub morph_shift: f32,
+    /// Semitones on top of everything else, and how many loop lengths ahead of its playhead a
+    /// voice reads. Only the MOD page sets these; see [`Modulation::applied`].
+    pub pitch: f32,
+    pub position_offset: f32,
 }
 
 /// The share of an effect a note gets: for a positive amount harder notes get more of it, for a
@@ -118,6 +128,8 @@ impl Default for HopParams {
             morph_colour: false,
             velocity_morph: 0.0,
             morph_shift: 0.0,
+            pitch: 0.0,
+            position_offset: 0.0,
         }
     }
 }
@@ -362,6 +374,15 @@ struct Voice {
     head: Head,
     /// The playhead has stopped: hops left to play what's still in the overlap-add.
     ending: Option<usize>,
+    /// The MOD page's sources for this note, and what they do to its gain (gliding).
+    sources: Runner,
+    mod_gain: f32,
+    mod_gain_to: f32,
+    /// What POSITION moved the reading place by at the last hop, in frames, and that place.
+    moved_by: f64,
+    reads: f64,
+    /// Its last Width, for fading its copies out when it's cut.
+    width: f32,
     last_frame: usize,
     pending_vertical_reset: bool,
 
@@ -396,6 +417,12 @@ impl Voice {
             follow_master: false,
             head: Head::default(),
             ending: None,
+            sources: Runner::default(),
+            mod_gain: 1.0,
+            mod_gain_to: 1.0,
+            moved_by: 0.0,
+            reads: 0.0,
+            width: 0.0,
             last_frame: 0,
             pending_vertical_reset: true,
             copies: 1,
@@ -506,8 +533,14 @@ pub struct Engine {
     tail_pos: usize,
     /// Samples left until `tails` is silent.
     tail_left: usize,
-    /// The last Width, for fading out a cut voice's copies.
-    width: f32,
+    /// The MOD page, the set of sources that notes share, and the newest note's sources (it moves
+    /// the effects, and is the one the editor shows).
+    modulation: Modulation,
+    modulating: bool,
+    shared: Runner,
+    newest: Runner,
+    /// What the effects are moved by, gliding.
+    fx_by: [f32; 2],
 }
 
 impl Default for Engine {
@@ -579,7 +612,11 @@ impl Engine {
             tails: std::array::from_fn(|_| vec![0.0; MAX_FFT_SIZE]),
             tail_pos: 0,
             tail_left: 0,
-            width: 0.0,
+            modulation: Modulation::default(),
+            modulating: false,
+            shared: Runner::default(),
+            newest: Runner::default(),
+            fx_by: [0.0; 2],
         }
     }
 
@@ -643,9 +680,68 @@ impl Engine {
         }
     }
 
-    /// Master playhead as a fraction 0..1 of the sample.
+    /// Master playhead as a fraction 0..1 of the sample. With POSITION moved by the MOD page:
+    /// where the newest voice on it reads.
     pub fn position(&self) -> f32 {
-        (self.master.pos / self.loop_len()) as f32
+        let moved = self
+            .voices
+            .iter()
+            .filter(|v| v.active && v.follow_master && v.moved_by != 0.0)
+            .max_by_key(|v| v.age);
+        (moved.map_or(self.master.pos, |v| v.reads) / self.loop_len()) as f32
+    }
+
+    /// The MOD page's settings, once per block, before its notes.
+    pub fn set_modulation(&mut self, m: &Modulation) {
+        self.modulation = *m;
+        self.modulating = m.active();
+    }
+
+    /// The mod wheel moved within the block.
+    pub fn set_wheel(&mut self, value: f32) {
+        self.modulation.wheel = value;
+    }
+
+    /// Move the MOD page's sources on by `samples`. Call before the samples are made.
+    pub fn modulate(&mut self, samples: usize, clock: &Clock, mode: LoopMode) {
+        let m = &self.modulation;
+        let path = self.has_path.then_some(&*self.path);
+        self.shared.follow_song(m, clock);
+        self.shared.advance(m, samples, clock, true);
+        let all = self.shared;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.sources.advance(m, samples, clock, !v.releasing);
+            let velocity = if v.note == DRONE_NOTE { 0.0 } else { v.velocity };
+            v.sources.read(m, &all, velocity, path, mode);
+            v.mod_gain_to = m.gain(&v.sources.now);
+        }
+        // Once the last note is over, what it left the effects at stays for their tails.
+        if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
+            self.newest = v.sources;
+        }
+        let slide = 1.0 - (-(samples as f32) / (MOD_SLIDE_SECONDS * clock.sample_rate)).exp();
+        for (now, t) in self.fx_by.iter_mut().zip([modulation::target::DRIVE, modulation::target::DELAY]) {
+            let to = m.sum(&self.newest.now, t);
+            *now += (to - *now) * slide;
+            if (to - *now).abs() < 1e-5 {
+                *now = to;
+            }
+        }
+    }
+
+    /// What the MOD page moves DIODE's drive and DELAY's mix by.
+    pub fn fx_by(&self) -> [f32; 2] {
+        self.fx_by
+    }
+
+    /// The newest note's sources and the shared ones, for the editor.
+    pub fn sources(&self) -> (&Runner, &Runner) {
+        (&self.newest, &self.shared)
+    }
+
+    /// The settings as one set of sources moves them.
+    fn moved(&self, now: &[f32; SOURCES], p: &HopParams) -> HopParams {
+        if self.modulating { self.modulation.applied(now, p) } else { *p }
     }
 
     /// Fill `out` with each voice's playhead (0..1), or a negative value for idle voices.
@@ -653,7 +749,7 @@ impl Engine {
         let len = self.loop_len();
         for (o, v) in out.iter_mut().zip(&self.voices) {
             *o = if v.active && v.note != DRONE_NOTE && !v.follow_master {
-                (v.head.pos / len) as f32
+                (if v.moved_by == 0.0 { v.head.pos } else { v.reads } / len) as f32
             } else {
                 -1.0
             };
@@ -870,7 +966,7 @@ impl Engine {
             // Without another hop the overlap-add still holds most of a window: plenty for the fade.
             let len = self.tails[0].len();
             let fade = ((FADE_SECONDS * a.sample_rate) as usize).clamp(1, len);
-            let gain = v.env * v.velocity;
+            let gain = v.env * v.velocity * v.mod_gain;
             for (c, tail) in self.tails.iter_mut().enumerate() {
                 let src = c.min(a.num_channels - 1);
                 if v.copies == 1 {
@@ -882,7 +978,7 @@ impl Engine {
                 }
                 // Copies are mixed into `out`, not yet in their overlap-adds.
                 let mixed = (0..MAX_FFT_SIZE).map(|j| {
-                    (0..v.copies).map(|u| v.accum[u][src][j] * v.copy_gain(u, c, self.width)).sum::<f32>()
+                    (0..v.copies).map(|u| v.accum[u][src][j] * v.copy_gain(u, c, v.width)).sum::<f32>()
                 });
                 let rest = v.out[c][v.out_pos..hop].iter().copied().chain(mixed);
                 for (j, x) in rest.take(fade).enumerate() {
@@ -982,8 +1078,8 @@ impl Engine {
         };
         self.master.settle(p, &track);
         let master = self.master;
-        let Some((bins, bin_hz)) =
-            self.analysis.as_ref().map(|a| (a.num_bins, a.sample_rate / a.fft_size as f32))
+        let Some((bins, bin_hz, hop_secs)) =
+            self.analysis.as_ref().map(|a| (a.num_bins, a.sample_rate / a.fft_size as f32, a.hop as f32 / a.sample_rate))
         else {
             return;
         };
@@ -1037,6 +1133,16 @@ impl Engine {
             None => master,
         };
         v.ending = None;
+        v.moved_by = 0.0;
+        v.reads = v.head.pos;
+        v.width = p.width;
+        // The MOD page's sources start with the note.
+        let path = self.has_path.then_some(&*self.path);
+        v.sources = Runner::new(age, 0.5 * hop_secs);
+        let source_velocity = if note == DRONE_NOTE { 0.0 } else { velocity };
+        v.sources.read(&self.modulation, &self.shared, source_velocity, path, p.loop_mode);
+        v.mod_gain = self.modulation.gain(&v.sources.now);
+        v.mod_gain_to = v.mod_gain;
         v.last_frame = v.head.pos as usize;
         v.copies = p.unison.clamp(1, MAX_UNISON);
         // Each further copy starts from its own random phases.
@@ -1051,7 +1157,7 @@ impl Engine {
 
         // Prime the overlap-add so the note speaks at full level right away instead of after a
         // whole window: synthesise OVERLAP-1 hops in place and throw their output away.
-        let mut held = *p;
+        let mut held = self.moved(&self.voices[idx].sources.now, p);
         held.freeze = true;
         for _ in 0..stft::OVERLAP - 1 {
             self.synthesize_voice(idx, &held);
@@ -1070,7 +1176,6 @@ impl Engine {
             return out;
         };
         let hop = self.hop();
-        self.width = p.width;
 
         // Master transport.
         self.master_counter += 1;
@@ -1082,7 +1187,19 @@ impl Engine {
                 hop: hop as f64,
                 path: (p.gesture && self.has_path).then_some(&*self.path),
             };
-            self.master.advance(p, &track);
+            // The newest voice on it says how fast it goes.
+            let leader = self
+                .voices
+                .iter()
+                .filter(|v| self.modulating && v.active && v.follow_master)
+                .max_by_key(|v| v.age);
+            match leader {
+                Some(v) => {
+                    let moved = self.modulation.applied(&v.sources.now, p);
+                    self.master.advance(&moved, &track);
+                }
+                None => self.master.advance(p, &track),
+            }
         }
 
         if self.tail_left > 0 {
@@ -1094,6 +1211,7 @@ impl Engine {
         }
 
         let drone_step = 1.0 / (FADE_SECONDS * sample_rate);
+        let mod_slide = 1.0 / (MOD_SLIDE_SECONDS * sample_rate);
         for i in 0..MAX_VOICES {
             if !self.voices[i].active {
                 continue;
@@ -1103,7 +1221,8 @@ impl Engine {
                     self.voices[i].active = false;
                     continue;
                 }
-                self.synthesize_voice(i, p);
+                let moved = self.moved(&self.voices[i].sources.now, p);
+                self.synthesize_voice(i, &moved);
                 self.voices[i].out_pos = 0;
             }
             let v = &mut self.voices[i];
@@ -1117,7 +1236,13 @@ impl Engine {
                 let step = if v.note == DRONE_NOTE { drone_step } else { env.attack_step };
                 v.env = (v.env + step).min(1.0);
             }
-            let g = v.env * v.velocity;
+            if v.mod_gain != v.mod_gain_to {
+                v.mod_gain += (v.mod_gain_to - v.mod_gain) * mod_slide;
+                if (v.mod_gain_to - v.mod_gain).abs() < 1e-5 {
+                    v.mod_gain = v.mod_gain_to;
+                }
+            }
+            let g = v.env * v.velocity * v.mod_gain;
             let s = v.out_pos;
             v.out_pos += 1;
             out[0] += v.out[0][s] * g;
@@ -1161,7 +1286,11 @@ impl Engine {
             }
             v.pitch
         };
-        let ratio = own * self.bend_ratio * 2f32.powf(p.fine / 1200.0);
+        let mut ratio = own * self.bend_ratio * 2f32.powf(p.fine / 1200.0);
+        if p.pitch != 0.0 {
+            ratio *= 2f32.powf(p.pitch / 12.0);
+        }
+        v.width = p.width;
 
         // --- 1. Playhead ---------------------------------------------------------------
         if v.ending.is_none() && v.head.done {
@@ -1198,7 +1327,16 @@ impl Engine {
         } else {
             v.head.advance(p, &track);
         }
-        let i0 = (v.head.pos.floor() as usize).min(a.num_frames - 1);
+        // Where it reads: the playhead, moved by the MOD page's POSITION.
+        let at = modulation::moved_position(v.head.pos, p.position_offset, lo, hi, p.loop_mode);
+        let moved_by = p.position_offset as f64 * (hi - lo);
+        if (moved_by - v.moved_by).abs() > JUMP_FRAMES {
+            v.pending_vertical_reset = true;
+        }
+        let steered = moved_by != 0.0 || v.moved_by != 0.0;
+        v.moved_by = moved_by;
+        v.reads = at;
+        let i0 = (at.floor() as usize).min(a.num_frames - 1);
 
         // --- 2. Did we cross an onset? -------------------------------------------------
         let mut reset_frame = v.pending_vertical_reset.then_some(i0);
@@ -1206,7 +1344,7 @@ impl Engine {
             let threshold = 1.0 - p.transient_preserve;
             let nf = a.num_frames;
             let forward = match p.loop_mode {
-                LoopMode::Loop if track.path.is_none() => p.speed >= 0.0,
+                LoopMode::Loop if track.path.is_none() && !steered => p.speed >= 0.0,
                 _ => i0 > v.last_frame,
             };
             let wrapped = if forward { i0 < v.last_frame } else { i0 > v.last_frame };
@@ -1273,7 +1411,7 @@ impl Engine {
         for u in 0..copies {
             let spot = v.spot(u);
             let ratio = if copies == 1 { ratio } else { ratio * 2f32.powf(p.detune * spot / 1200.0) };
-            let pos = (v.head.pos - u as f64 * UNISON_OFFSET_FRAMES).max(0.0);
+            let pos = (at - u as f64 * UNISON_OFFSET_FRAMES).max(0.0);
             let i0 = (pos.floor() as usize).min(a.num_frames - 1);
             let i1 = (i0 + 1).min(a.num_frames - 1);
             let frac = (pos - i0 as f64) as f32;
@@ -1675,6 +1813,251 @@ mod tests {
         let mut e = Engine::new();
         e.set_analysis(Box::new(Analysis::compute(&[sig], n, sr)));
         e
+    }
+
+    /// A stretch of sound with the MOD page's sources running, as the plugin plays it.
+    fn play(e: &mut Engine, m: &Modulation, p: &HopParams, env: &EnvParams, samples: usize) -> Vec<f32> {
+        let clock = Clock { sample_rate: 48_000.0, beats_per_sample: 2.0 / 48_000.0, beat: None };
+        let mut out = Vec::with_capacity(samples);
+        e.set_modulation(m);
+        while out.len() < samples {
+            e.modulate(32, &clock, p.loop_mode);
+            out.extend((0..32).map(|_| e.next_frame(p, env)[0]));
+        }
+        out
+    }
+
+    fn routed(routes: &[(usize, usize, f32)]) -> Modulation {
+        let mut m = crate::modulation::ModParams::default().value();
+        for &(s, t, amount) in routes {
+            m.amounts[s][t] = amount;
+        }
+        m
+    }
+
+    use crate::modulation::{source, target, Pace, Shape};
+
+    /// Noise and tones, two channels, so every branch has something to do.
+    fn busy(sr: f32) -> Analysis {
+        let mut seed = 1u32;
+        let sig: Vec<f32> = (0..72_000)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let t = i as f32 / sr;
+                0.3 * (TAU * 220.0 * t).sin() + 0.1 * (seed as f32 / u32::MAX as f32 - 0.5) + if i % 9_000 < 40 { 0.4 } else { 0.0 }
+            })
+            .collect();
+        Analysis::compute(&[sig.clone(), sig.iter().map(|x| x * 0.7).collect()], 2048, sr)
+    }
+
+    #[test]
+    fn with_nothing_routed_the_sound_is_the_same_to_the_bit() {
+        let sr = 48_000.0;
+        let env = EnvParams::from_ms(5.0, 80.0, sr);
+        for start in [Some(0.2), None] {
+            let p = HopParams {
+                speed: 0.7,
+                transient_preserve: 0.6,
+                incoherence: 0.2,
+                unison: 3,
+                detune: 12.0,
+                width: 0.6,
+                ..Default::default()
+            };
+            let run = |modulated: bool| {
+                let mut e = Engine::new();
+                e.set_analysis(Box::new(busy(sr)));
+                let mut out = Vec::new();
+                for n in 0..12u8 {
+                    e.note_on(60 + n, 0, None, 0.8, 2f32.powf(n as f32 / 12.0), start, &p);
+                    if modulated {
+                        out.extend(play(&mut e, &routed(&[]), &p, &env, 6_400));
+                    } else {
+                        out.extend((0..6_400).map(|_| e.next_frame(&p, &env)[0]));
+                    }
+                    if n % 3 == 0 {
+                        e.choke(60 + n, 0, None);
+                    } else {
+                        e.note_off(60 + n, 0, None);
+                    }
+                }
+                out
+            };
+            let (plain, with) = (run(false), run(true));
+            assert!(plain.iter().any(|x| x.abs() > 0.1));
+            assert!(plain.iter().zip(&with).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
+    #[test]
+    fn velocity_and_wheel_move_the_pitch_of_their_note() {
+        let sr = 48_000.0;
+        let p = params(1.0, false);
+        for (s, velocity, wheel, expected) in
+            [(source::VELOCITY, 1.0, 0.0, 6.0), (source::VELOCITY, 0.5, 1.0, 3.0), (source::WHEEL, 0.5, 1.0, 6.0)]
+        {
+            let mut e = engine_with(sine(440.0, sr, 96_000), 4096, sr);
+            let mut m = routed(&[(s, target::PITCH, 0.5)]);
+            m.wheel = wheel;
+            e.set_modulation(&m);
+            e.note_on(60, 0, None, velocity, 1.0, Some(0.0), &p);
+            let out = play(&mut e, &m, &p, &EnvParams::INSTANT, 60_000);
+            let hz = zc_freq(&out[8_000..56_000], sr);
+            assert!((hz - 440.0 * 2f32.powf(expected / 12.0)).abs() < 4.0, "{s} {velocity}: {hz}");
+        }
+    }
+
+    #[test]
+    fn every_note_has_its_own_lfo_unless_it_is_set_to_all() {
+        let sr = 48_000.0;
+        let p = params(1.0, false);
+        for per_note in [true, false] {
+            let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+            let mut m = routed(&[(source::LFO1, target::FORMANT, 0.2)]);
+            m.lfo[0].pace = Pace::Hz(1.0);
+            m.lfo[0].per_note = per_note;
+            e.set_modulation(&m);
+            e.note_on(60, 0, None, 1.0, 1.0, Some(0.0), &p);
+            play(&mut e, &m, &p, &EnvParams::INSTANT, 12_000);
+            e.note_on(64, 0, None, 1.0, 1.0, Some(0.0), &p);
+            play(&mut e, &m, &p, &EnvParams::INSTANT, 4_800);
+            let now: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.sources.now[source::LFO1]).collect();
+            assert_eq!(now.len(), 2);
+            assert_eq!((now[0] - now[1]).abs() > 0.15, per_note, "{now:?}");
+        }
+    }
+
+    #[test]
+    fn gain_goes_down_to_silence_and_never_clicks() {
+        let sr = 48_000.0;
+        let p = params(0.0, true);
+        let mut m = routed(&[(source::WHEEL, target::GAIN, -1.0)]);
+        m.wheel = 1.0;
+        let mut e = engine_with(sine(100.0, sr, 96_000), 2048, sr);
+        e.set_modulation(&m);
+        e.note_on(60, 0, None, 1.0, 1.0, Some(0.3), &p);
+        let out = play(&mut e, &m, &p, &EnvParams::INSTANT, 24_000);
+        assert!(out.iter().all(|x| *x == 0.0));
+
+        // A square LFO between full and silent: 100 Hz moves by 0.0065 a sample at 0.5; a step
+        // would be 0.5.
+        let mut m = routed(&[(source::LFO1, target::GAIN, -1.0)]);
+        m.lfo[0].shape = Shape::Square;
+        m.lfo[0].pace = Pace::Hz(7.0);
+        let mut e = engine_with(sine(100.0, sr, 96_000), 2048, sr);
+        e.set_modulation(&m);
+        e.note_on(60, 0, None, 1.0, 1.0, Some(0.3), &p);
+        let out = play(&mut e, &m, &p, &EnvParams::INSTANT, 48_000);
+        let most = out.windows(2).fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+        let level = out.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(level > 0.4 && most < 0.04 * level, "{most} of {level}");
+    }
+
+    #[test]
+    fn position_moves_what_is_read_and_stays_in_the_loop() {
+        let sr = 48_000.0;
+        // Low in the first half of the sample, high in the second.
+        let mut sig = sine(300.0, sr, 96_000);
+        sig[48_000..].copy_from_slice(&sine(1500.0, sr, 48_000));
+        let p = params(0.0, true);
+        for (amount, hz) in [(0.0, 300.0), (0.5, 1500.0), (-0.5, 1500.0)] {
+            let mut e = engine_with(sig.clone(), 2048, sr);
+            let mut m = routed(&[(source::WHEEL, target::POSITION, amount)]);
+            m.wheel = 1.0;
+            e.set_modulation(&m);
+            e.note_on(60, 0, None, 1.0, 1.0, Some(0.25), &p);
+            let out = play(&mut e, &m, &p, &EnvParams::INSTANT, 48_000);
+            let got = zc_freq(&out[8_000..], sr);
+            assert!((got - hz).abs() < 0.02 * hz, "{amount}: {got}");
+            let mut at = [0.0; MAX_VOICES];
+            e.voice_positions(&mut at);
+            let want = if amount == 0.0 { 0.25 } else { 0.75 };
+            assert!((at[0] - want).abs() < 0.01, "{at:?}");
+        }
+        // The same for notes on the shared playhead, which the editor shows as the one line.
+        let mut e = engine_with(sig, 2048, sr);
+        e.seek(0.25);
+        let mut m = routed(&[(source::WHEEL, target::POSITION, 0.5)]);
+        m.wheel = 1.0;
+        e.set_modulation(&m);
+        e.note_on(60, 0, None, 1.0, 1.0, None, &p);
+        play(&mut e, &m, &p, &EnvParams::INSTANT, 9_600);
+        assert!((e.position() - 0.75).abs() < 0.01, "{}", e.position());
+    }
+
+    #[test]
+    fn speed_moves_own_and_shared_playheads() {
+        let sr = 48_000.0;
+        let p = params(0.0, false);
+        for start in [Some(0.1), None] {
+            let mut e = engine_with(sine(300.0, sr, 96_000), 2048, sr);
+            e.seek(0.1);
+            // 1/8 of the knob's way is 1x.
+            let mut m = routed(&[(source::WHEEL, target::SPEED, 0.125)]);
+            m.wheel = 1.0;
+            e.set_modulation(&m);
+            e.note_on(60, 0, None, 1.0, 1.0, start, &p);
+            play(&mut e, &m, &p, &EnvParams::INSTANT, 48_000);
+            let v = e.voices.iter().find(|v| v.active).unwrap();
+            let at = v.head.pos / e.loop_len();
+            assert!((at - 0.6).abs() < 0.03, "{start:?}: {at}");
+        }
+    }
+
+    #[test]
+    fn everything_at_once_stays_finite() {
+        let sr = 48_000.0;
+        let env = EnvParams::from_ms(3.0, 60.0, sr);
+        for mode in [LoopMode::Loop, LoopMode::PingPong, LoopMode::OneShot] {
+            for sign in [-1.0, 1.0] {
+                let mut m = routed(&[]);
+                m.amounts = [[sign; modulation::TARGETS]; SOURCES];
+                m.lfo[0].pace = Pace::Hz(20.0);
+                m.wheel = 1.0;
+                let p = HopParams {
+                    loop_mode: mode,
+                    loop_start: 0.3,
+                    loop_end: 0.3,
+                    transient_preserve: 0.5,
+                    unison: 4,
+                    ..Default::default()
+                };
+                let mut e = Engine::new();
+                e.set_analysis(Box::new(busy(sr)));
+                e.set_analysis_b(Some(Box::new(busy(sr))));
+                e.set_path(&std::array::from_fn(|i| i as f32 / 255.0));
+                e.set_modulation(&m);
+                for n in 0..6u8 {
+                    e.note_on(50 + n * 5, 0, None, 1.0, 2f32.powf(n as f32 / 3.0), (n % 2 == 0).then_some(0.9), &p);
+                    let out = play(&mut e, &m, &p, &env, 4_800);
+                    assert!(out.iter().all(|x| x.is_finite() && x.abs() < 60.0));
+                    e.note_off(50 + n * 5, 0, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn effects_follow_the_newest_note_and_stay_for_the_tail() {
+        let sr = 48_000.0;
+        let p = params(1.0, false);
+        let env = EnvParams::from_ms(1.0, 5.0, sr);
+        let mut e = engine_with(sine(440.0, sr, 96_000), 2048, sr);
+        let m = routed(&[(source::VELOCITY, target::DELAY, 0.5), (source::VELOCITY, target::DRIVE, -0.5)]);
+        play(&mut e, &m, &p, &env, 3_200);
+        assert_eq!(e.fx_by(), [0.0; 2]);
+        for (note, velocity) in [(60, 1.0), (64, 0.4)] {
+            e.note_on(note, 0, None, velocity, 1.0, Some(0.0), &p);
+            play(&mut e, &m, &p, &env, 3_200);
+            let [drive, delay] = e.fx_by();
+            assert!((delay - 0.5 * velocity).abs() < 1e-3 && (drive + 0.5 * velocity).abs() < 1e-3, "{drive} {delay}");
+        }
+        e.all_notes_off();
+        play(&mut e, &m, &p, &env, 9_600);
+        assert_eq!(e.active_voices(), 0);
+        assert!((e.fx_by()[1] - 0.2).abs() < 1e-3);
     }
 
     #[test]

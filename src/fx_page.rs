@@ -442,6 +442,21 @@ fn draw_dark_knob(
     hint: &str,
     id_salt: impl std::hash::Hash,
 ) {
+    dark_knob(ui, setter, param, rect, accent_col, id_salt).on_hover_text_at_pointer(format!(
+        "{}\n{hint}\nDrag ↕ · Shift = fine · Scroll · Double-click = reset",
+        param.name()
+    ));
+}
+
+/// The knob alone. Also the MOD page's.
+pub(crate) fn dark_knob<P: Param>(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter,
+    param: &P,
+    rect: Rect,
+    accent_col: Color32,
+    id_salt: impl std::hash::Hash,
+) -> egui::Response {
     let resp = ui
         .interact(rect, egui::Id::new(id_salt), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeVertical);
@@ -470,11 +485,7 @@ fn draw_dark_knob(
     let p0 = c + Vec2::new(av.cos(), av.sin()) * (r_cap * 0.25);
     let p1 = c + Vec2::new(av.cos(), av.sin()) * (r_cap * 0.86);
     painter.line_segment([p0, p1], Stroke::new(2.0, accent_col));
-
-    resp.on_hover_text_at_pointer(format!(
-        "{}\n{hint}\nDrag ↕ · Shift = fine · Scroll · Double-click = reset",
-        param.name()
-    ));
+    resp
 }
 
 fn draw_arc(painter: &egui::Painter, center: Pos2, radius: f32, start: f32, end: f32, stroke: Stroke) {

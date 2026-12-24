@@ -79,6 +79,30 @@ fn demo_sample(sr: f32) -> Vec<Vec<f32>> {
     vec![left, right]
 }
 
+const MOD_ROUTES: [(usize, usize, f32); 10] = {
+    use crate::modulation::{source::*, target};
+    [
+        (LFO1, target::POSITION, 0.4),
+        (LFO1, target::WIDTH, 0.25),
+        (LFO2, target::FORMANT, 0.15),
+        (ENV, target::SMEAR, 0.6),
+        (STEPS, target::MORPH, 0.5),
+        (RANDOM, target::DETUNE, 0.2),
+        (RANDOM, target::SPEED, -0.15),
+        (GESTURE, target::MORPH, 0.35),
+        (VELOCITY, target::TRANSIENTS, 0.3),
+        (WHEEL, target::DELAY, 0.5),
+    ]
+};
+
+fn routed(params: &mut PvParams, routes: &[(usize, usize, f32)]) {
+    let mut amounts = [[0.0; crate::modulation::TARGETS]; crate::modulation::SOURCES];
+    for &(s, t, a) in routes {
+        amounts[s][t] = a;
+    }
+    params.modulation = crate::modulation::ModParams::new(&amounts);
+}
+
 struct Scene {
     file: &'static str,
     defaults: ParamDefaults,
@@ -91,6 +115,10 @@ struct Scene {
     browser: bool,
     tab: Tab,
     fx_slots: [u8; crate::fx::SLOTS],
+    /// The MOD page's amounts: source, target, amount.
+    routes: &'static [(usize, usize, f32)],
+    /// Which source it shows.
+    source: usize,
 }
 
 #[test]
@@ -149,6 +177,8 @@ fn render_readme_screenshots() {
             browser: false,
             tab: Tab::Synth,
             fx_slots: [0; crate::fx::SLOTS],
+            routes: &[],
+            source: 0,
         },
         Scene {
             file: "screenshot-fx.png",
@@ -161,6 +191,22 @@ fn render_readme_screenshots() {
             browser: false,
             tab: Tab::Fx,
             fx_slots: [1, 5, 2, 3, 0], // DIODE, PHASER, CHORUS, DELAY + empty slot
+            routes: &[],
+            source: 0,
+        },
+        Scene {
+            file: "screenshot-mod.png",
+            defaults: ParamDefaults { unison: 3, ..Default::default() },
+            playhead: 0.47,
+            voices: &[(0.31, 60), (0.36, 64), (0.42, 67)],
+            hovered_file: None,
+            focused: true,
+            sound: "Weather",
+            browser: false,
+            tab: Tab::Mod,
+            fx_slots: [1, 5, 2, 3, 0],
+            routes: &MOD_ROUTES,
+            source: 0,
         },
         Scene {
             file: "screenshot-freeze.png",
@@ -183,6 +229,8 @@ fn render_readme_screenshots() {
             browser: false,
             tab: Tab::Synth,
             fx_slots: [0; crate::fx::SLOTS],
+            routes: &[],
+            source: 0,
         },
         Scene {
             file: "screenshot-drop.png",
@@ -195,6 +243,8 @@ fn render_readme_screenshots() {
             browser: false,
             tab: Tab::Synth,
             fx_slots: [0; crate::fx::SLOTS],
+            routes: &[],
+            source: 0,
         },
         Scene {
             file: "screenshot-library.png",
@@ -213,6 +263,8 @@ fn render_readme_screenshots() {
             browser: true,
             tab: Tab::Synth,
             fx_slots: [0; crate::fx::SLOTS],
+            routes: &[],
+            source: 0,
         },
     ];
 
@@ -230,7 +282,7 @@ fn render_readme_screenshots() {
             pitch: info.pitch,
         };
         shared.playhead.store(scene.playhead, Ordering::Relaxed);
-        if scene.file == "screenshot-notes.png" {
+        if scene.file == "screenshot-notes.png" || scene.tab == Tab::Mod {
             // A struck metal bar as sample B, to morph into.
             let bell: Vec<f32> = (0..(sr * 4.0) as usize)
                 .map(|i| {
@@ -254,9 +306,13 @@ fn render_readme_screenshots() {
         shared.held_notes[1].store((held >> 64) as u64, Ordering::Relaxed);
         shared.active_voices.store(scene.voices.len(), Ordering::Relaxed);
 
-        let params = PvParams::from_defaults(scene.defaults);
+        let mut params = PvParams::from_defaults(scene.defaults);
+        routed(&mut params, scene.routes);
         *params.fx_slots.write().unwrap() = scene.fx_slots;
-        if scene.defaults.gesture {
+        if scene.tab == Tab::Mod {
+            playing(&shared);
+        }
+        if scene.defaults.gesture || scene.tab == Tab::Mod {
             let drag: Vec<(f64, f32)> = (0..200)
                 .map(|i| {
                     let t = i as f32 / 199.0;
@@ -270,6 +326,105 @@ fn render_readme_screenshots() {
         write_png(&path, &image);
         println!("wrote {}", path.display());
     }
+}
+
+/// The MOD page's sources somewhere in the middle of a note.
+fn playing(shared: &Shared) {
+    use crate::modulation::source::*;
+    for (s, now, turns) in [
+        (LFO1, 0.5, 0.68),
+        (LFO2, 0.2, 1.3),
+        (ENV, 0.6, 0.3),
+        (STEPS, 0.1, 5.4),
+        (RANDOM, 0.2, 12.6),
+        (GESTURE, 0.5, 0.4),
+        (VELOCITY, 0.72, 0.0),
+        (WHEEL, 0.35, 0.0),
+    ] {
+        shared.mods.now[s].store(now, Ordering::Relaxed);
+        shared.mods.turns[s].store(f64::to_bits(turns), Ordering::Relaxed);
+    }
+}
+
+/// Every source's screen: `PVSYNTH_SHOTS=<folder> cargo test --release --lib render_mod_sources -- --ignored`
+#[test]
+#[ignore = "writes PNGs to look at"]
+fn render_mod_sources() {
+    let out = PathBuf::from(std::env::var("PVSYNTH_SHOTS").expect("PVSYNTH_SHOTS=<folder>"));
+    for source in 0..crate::modulation::SOURCES {
+        let plugin = loaded_plugin();
+        playing(&plugin.shared);
+        plugin.shared.active_voices.store(1, Ordering::Relaxed);
+        let mut params = PvParams::default();
+        routed(&mut params, &MOD_ROUTES);
+        let drag: Vec<(f64, f32)> = (0..200).map(|i| (i as f64 * 0.02, 0.5 + 0.3 * (i as f32 * 0.05).sin())).collect();
+        *params.gesture_path.write().unwrap() = gesture::record(&drag).unwrap().path;
+        let scene = Scene {
+            file: "",
+            defaults: ParamDefaults::default(),
+            playhead: 0.4,
+            voices: &[],
+            hovered_file: None,
+            focused: true,
+            sound: "Weather",
+            browser: false,
+            tab: Tab::Mod,
+            fx_slots: [0; crate::fx::SLOTS],
+            routes: &[],
+            source,
+        };
+        write_png(&out.join(format!("mod-{source}.png")), &render(&params, &plugin.shared, &scene));
+    }
+}
+
+#[test]
+fn the_matrix_takes_clicks_and_drags() {
+    use crate::modulation::{source, target};
+    let plugin = loaded_plugin();
+    let mut params = PvParams::default();
+    routed(&mut params, &[(source::RANDOM, target::PITCH, 0.2)]);
+    let at = |ptr: ParamPtr, sets: &[(ParamPtr, f32)]| {
+        assert!(!sets.is_empty() && sets.iter().all(|(p, _)| *p == ptr), "{sets:?}");
+        sets[sets.len() - 1].1 * 2.0 - 1.0
+    };
+    let press = |st: &mut EditorState, points: &[Pos2]| drag(&params, &plugin.shared, st, points);
+    let mut st = new_state();
+    st.tab = Tab::Mod;
+    // LFO 2 › SPEED: a click puts +50 there.
+    let lfo2 = params.modulation.routes[source::LFO2].all()[target::SPEED].as_ptr();
+    let cell = Pos2::new(238.0, 174.0);
+    assert!((at(lfo2, &press(&mut st, &[cell])) - 0.5).abs() < 1e-4);
+    // Up by 30 points is +30 %, down is the other way round.
+    for (dy, want) in [(-30.0, 0.3), (30.0, -0.3)] {
+        let sets = press(&mut st, &[cell, cell + Vec2::new(0.0, dy / 2.0), cell + Vec2::new(0.0, dy)]);
+        assert!((at(lfo2, &sets) - want).abs() < 0.011, "{sets:?}");
+    }
+    // A cell with something in it doesn't jump when it is clicked.
+    assert!(press(&mut st, &[Pos2::new(480.0, 247.0)]).is_empty());
+    // The sources' names only choose what is shown below.
+    assert!(press(&mut st, &[Pos2::new(60.0, 223.0)]).is_empty());
+    // STEPS is open now: one stroke over the first four bars.
+    let x = |i: f32| 154.0 + 492.0 * (i + 0.5) / 16.0;
+    let sets = press(&mut st, &[Pos2::new(x(0.0), 403.0), Pos2::new(x(1.0), 380.5), Pos2::new(x(3.0), 358.0)]);
+    let last = |i: usize| {
+        let ptr = params.modulation.steps[i].value.as_ptr();
+        sets.iter().rfind(|s| s.0 == ptr).map(|s| s.1)
+    };
+    for (i, want) in [(0, 0.5), (1, 0.75), (2, 1.0), (3, 1.0)] {
+        assert!((last(i).unwrap() - want).abs() < 0.01, "{i}: {sets:?}");
+    }
+    assert_eq!(last(4), None);
+}
+
+#[test]
+fn recording_a_gesture_from_the_mod_page_goes_to_the_waveform() {
+    let plugin = loaded_plugin();
+    let params = PvParams::default();
+    let mut st = new_state();
+    st.tab = Tab::Mod;
+    st.mod_ui = crate::mod_page::State::showing(crate::modulation::source::GESTURE);
+    drag(&params, &plugin.shared, &mut st, &[Pos2::new(400.0, 403.0)]);
+    assert!(st.tab == Tab::Synth && plugin.shared.gesture_armed.load(Ordering::Relaxed));
 }
 
 /// Presses at the first point, drags through the rest and lets go. Returns the parameter changes.
@@ -322,6 +477,7 @@ fn new_state() -> EditorState {
         browser: Browser::default(),
         tab: Tab::Synth,
         fx_ui: crate::fx_page::FxUiState::default(),
+        mod_ui: crate::mod_page::State::default(),
     }
 }
 
@@ -432,6 +588,7 @@ fn render(params: &PvParams, shared: &Shared, scene: &Scene) -> Canvas {
     let mut state = new_state();
     state.browser.open = scene.browser;
     state.tab = scene.tab;
+    state.mod_ui = crate::mod_page::State::showing(scene.source);
     *params.sound_name.write().unwrap() = scene.sound.into();
     let mut textures: HashMap<TextureId, Texture> = HashMap::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH as f32, HEIGHT as f32));
@@ -618,6 +775,8 @@ fn render_site_screenshot() {
         browser: false,
         tab: Tab::Synth,
         fx_slots: [0; crate::fx::SLOTS],
+        routes: &[],
+        source: 0,
     };
     let image = render(&params, &shared, &scene);
     let out = std::env::var("PVSYNTH_SHOT").expect("PVSYNTH_SHOT=<file.png>");

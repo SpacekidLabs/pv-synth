@@ -18,6 +18,7 @@ Inspired by Cameron Thomas's ADC 2025 talk *"It's Just a Phase – Exploring Syn
 - **Unison.** Up to 4 copies per note, detuned up to 50 cents and spread across the stereo field, at the same loudness as one.
 - **Spectral morph.** Load a second sample (B) and morph into it in the spectrum: formants glide from one sound to the other while both sets of partials blend, with no level dip in the middle. Or keep A's partials and only take on B's colour. B is tuned to A automatically.
 - **FX tab.** Five slots after the synth for SpaceKidLabs' five free effects (**DIODE**, **PHASER**, **CHORUS**, **DELAY**, **REVERB**), in any order. The on-screen piano stays playable below. With nothing in a slot PV Synth sounds as before.
+- **MOD tab.** Two LFOs, an envelope, 16 steps, random, the recorded gesture, velocity and the mod wheel, on 13 targets in one matrix.
 - **Sounds.** 24 factory sounds: one-note textures full of movement, made with other SpaceKidLabs synths (BIRD, GENDY, ALIAS, ZETA, COIL, FERRO, KELP, LOSSY), and your own: a saved sound keeps its samples, so it never depends on the original files.
 - **Formants stay put.** Shifted notes keep the sample's spectral envelope, so voices don't turn into chipmunks or giants. The Formant knob moves the envelope on its own.
 - **MTS-ESP tuning.** Notes follow an MTS-ESP master, including notes already held. Without one they play in equal temperament.
@@ -90,6 +91,17 @@ Click **FX** at the top right of the screen (next to **SYNTH**). Five slots afte
 - Click an empty slot (**+ ADD EFFECT**) to add **DIODE** (diode fuzz from ODD DIODE), **PHASER** (sweeping notches), **CHORUS** (bucket-brigade chorus), **DELAY** (tape, BBD, dub, reverse and bounce) or **REVERB** (room, hall, spring, bloom and moving).
 - Drag a strip by its name to change the order, click **ON / OFF** to bypass it, or **×** to take it out.
 - Every effect knob, mode, mix and on/off can be automated, and the rack is saved with the project and with your own `.pvsound` sounds.
+
+### MOD tab
+
+Click **MOD** at the top right of the screen. Rows are what moves, columns are what is moved, and a cell says how far: 100 % is the knob's whole range, 12 semitones for PITCH and the whole loop for POSITION.
+
+![MOD tab](docs/screenshot-mod.png)
+
+- **Cells.** Click an empty one for +50 %. Drag up or down, or scroll, to change it. Double-click for 0. Every cell can be automated.
+- **Sources.** Click a name to open it below. **LFO 1**, **LFO 2**, **STEPS**, **RANDOM** and **GESTURE** run in Hz (**FREE**) or beats (**SYNC**), and start with each note (**PER NOTE**) or run once for all of them (**ALL**). Draw **STEPS** with the mouse. **WHEEL** is the mod wheel (CC 1).
+- **DRIVE** and **DELAY MIX** move the DIODE and DELAY in the FX tab. An effect has one setting for all notes, so it follows the newest note.
+- A dimmed column has nothing to move, such as MORPH without a sample B.
 
 ### On-screen piano
 
@@ -178,6 +190,8 @@ src/
   engine.rs        real-time voices: playhead, phase accumulation, pitch shift, overlap-add
   analysis.rs      offline STFT, phase gradients, onset detection
   gesture.rs       the recorded scrub
+  modulation.rs    the MOD tab's sources, matrix and parameters
+  mod_page.rs      the MOD tab
   library.rs       the sounds: factory list (Sounds/factory.json), user sounds, save and load
   pitch.rs         guesses a sample's root note
   tuning.rs        MTS-ESP client

@@ -195,6 +195,7 @@ enum Tab {
     #[default]
     Synth,
     Fx,
+    Mod,
 }
 
 /// GUI-thread state that lives as long as the editor.
@@ -208,6 +209,7 @@ pub struct EditorState {
     saved_size: Option<(u32, u32)>,
     tab: Tab,
     fx_ui: crate::fx_page::FxUiState,
+    mod_ui: crate::mod_page::State,
 }
 
 /// The sound browser's state.
@@ -237,6 +239,7 @@ pub fn create(
         browser: Browser::default(),
         tab: Tab::Synth,
         fx_ui: crate::fx_page::FxUiState::default(),
+        mod_ui: crate::mod_page::State::default(),
     };
     shared.gesture_armed.store(false, Ordering::Relaxed);
     let window = params.editor_state.clone();
@@ -358,6 +361,13 @@ fn draw(
                 Tab::Fx => {
                     crate::fx_page::draw(ui, setter, params, &mut st.fx_ui);
                 }
+                Tab::Mod => {
+                    if crate::mod_page::draw(ui, setter, params, shared, &mut st.mod_ui) {
+                        // A gesture is recorded on the waveform.
+                        shared.gesture_armed.store(true, Ordering::Relaxed);
+                        st.tab = Tab::Synth;
+                    }
+                }
             }
             ui.add_space(8.0);
             piano(ui, params, shared, st);
@@ -365,9 +375,10 @@ fn draw(
 
     browser(ctx, setter, params, shared, load, st);
     drop_overlay(ctx);
-    // Only repaint continuously when the waveform/playhead is moving or loading.
+    // Only repaint continuously when the waveform/playhead or the MOD page is moving, or loading.
     // On the FX tab (or when idle), egui repaints immediately on mouse/keyboard input with ~0% idle CPU.
     let moving = shared.loading.load(Ordering::Relaxed)
+        || (st.tab == Tab::Mod && shared.active_voices.load(Ordering::Relaxed) > 0)
         || (st.tab == Tab::Synth
             && (shared.active_voices.load(Ordering::Relaxed) > 0
                 || shared.gesture_armed.load(Ordering::Relaxed)));
@@ -488,7 +499,7 @@ fn header(
                         let w = ui
                             .fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), SCREEN_DIM).size().x)
                             .min(200.0);
-                        let tab_w = 104.0;
+                        let tab_w = 148.0;
                         let picker_w = (ui.available_width() - w - tab_w - 28.0).max(160.0);
                         sound_picker(ui, setter, params, shared, load, st, loading, picker_w);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -522,20 +533,19 @@ fn header(
     });
 }
 
-/// T2: `SYNTH | FX` switcher inside the header LCD (no effect numbers).
+/// T2: `SYNTH | FX | MOD` switcher inside the header LCD (no effect numbers).
 fn lcd_tab_switcher(ui: &mut egui::Ui, st: &mut EditorState) {
-    let size = Vec2::new(98.0, 22.0);
+    let size = Vec2::new(142.0, 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(26, 30, 38));
     painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(48, 56, 70)), StrokeKind::Inside);
 
     let inner = rect.shrink(2.0);
-    let synth_w = inner.width() * 0.58;
-    let synth_rect = Rect::from_min_size(inner.min, Vec2::new(synth_w, inner.height()));
-    let fx_rect = Rect::from_min_size(Pos2::new(synth_rect.right() + 2.0, inner.top()), Vec2::new(inner.width() - synth_w - 2.0, inner.height()));
-
-    for (tab, r, label) in [(Tab::Synth, synth_rect, "SYNTH"), (Tab::Fx, fx_rect, "FX")] {
+    let mut x = inner.left();
+    for (tab, w, label) in [(Tab::Synth, 54.0, "SYNTH"), (Tab::Fx, 34.0, "FX"), (Tab::Mod, 46.0, "MOD")] {
+        let r = Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(w, inner.height()));
+        x += w + 2.0;
         let on = st.tab == tab;
         let resp = ui
             .interact(r, egui::Id::new(("lcd_tab", label)), Sense::click())

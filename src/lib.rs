@@ -20,6 +20,8 @@ mod fx_page;
 pub mod gesture;
 pub mod library;
 pub mod loader;
+mod mod_page;
+pub mod modulation;
 pub mod pitch;
 pub mod stft;
 pub mod tuning;
@@ -242,6 +244,9 @@ pub struct PvParams {
     /// The five free SpaceKidLabs signature effects (DIODE, CHORUS, DELAY, REVERB, PHASER).
     #[nested(array, group = "FX")]
     pub fx: [FxParams; fx::N],
+    /// The MOD page: its sources, and an amount for every pair of a source and a target.
+    #[nested(id_prefix = "mod", group = "MOD")]
+    pub modulation: modulation::ModParams,
 
     #[id = "position"]
     pub position: FloatParam,
@@ -488,11 +493,7 @@ impl PvParams {
             noise_threshold: FloatParam::new(
                 "Noise Threshold",
                 d.noise_threshold,
-                FloatRange::Skewed {
-                    min: 0.0,
-                    max: 0.2,
-                    factor: FloatRange::skew_factor(-1.5),
-                },
+                modulation::noise_range(),
             )
             .with_value_to_string(Arc::new(|v| format!("{v:.4}"))),
             incoherence: FloatParam::new(
@@ -507,11 +508,7 @@ impl PvParams {
                 "Gain",
                 util::db_to_gain(d.gain_db),
                 // The bottom of the knob is silence (it stopped at -36 dB).
-                FloatRange::Skewed {
-                    min: 0.0,
-                    max: util::db_to_gain(12.0),
-                    factor: FloatRange::gain_skew_factor(-36.0, 12.0),
-                },
+                modulation::gain_range(),
             )
             // Linear: a logarithmic smoother cannot reach a gain of 0.
             .with_smoother(SmoothingStyle::Linear(50.0))
@@ -618,6 +615,7 @@ impl PvParams {
                 .with_value_to_string(Arc::new(|v| format!("{v:+.2}"))),
             fx_slots: Arc::new(RwLock::new([0; fx::SLOTS])),
             fx: std::array::from_fn(FxParams::new),
+            modulation: modulation::ModParams::default(),
         }
     }
 }
@@ -655,6 +653,8 @@ pub struct Shared {
     pub gesture_armed: AtomicBool,
     /// The host's tempo.
     pub tempo: AtomicF32,
+    /// The MOD page's sources, for the editor.
+    pub mods: ModView,
     /// Notes played from the editor (computer keyboard / on-screen piano) to the audio thread.
     gui_notes: Mutex<rtrb::Producer<GuiNote>>,
     pub info: Mutex<SampleInfo>,
@@ -674,6 +674,45 @@ pub struct Shared {
     /// Sample B, or None to clear it.
     to_audio_b: Mutex<rtrb::Producer<Option<Box<Analysis>>>>,
     garbage: Mutex<rtrb::Consumer<Box<Analysis>>>,
+}
+
+/// Where the MOD page's sources are: the newest note's, or the shared ones where a source is set
+/// to ALL. They stay where they were once nothing sounds.
+#[derive(Default)]
+pub struct ModView {
+    pub now: [AtomicF32; modulation::SOURCES],
+    /// Cycles, steps, values and passes since the start, by source (`f64` bits). ENV: seconds,
+    /// below zero since the note was let go.
+    turns: [AtomicU64; modulation::SOURCES],
+    /// Which movement RANDOM is on.
+    pub seed: AtomicU64,
+}
+
+impl ModView {
+    pub fn turns(&self, source: usize) -> f64 {
+        f64::from_bits(self.turns[source].load(Ordering::Relaxed))
+    }
+
+    fn show(&self, m: &modulation::Modulation, own: &modulation::Runner, all: &modulation::Runner) {
+        use modulation::source as s;
+        for (to, v) in self.now.iter().zip(own.now) {
+            to.store(v, Ordering::Relaxed);
+        }
+        self.now[s::WHEEL].store(m.wheel, Ordering::Relaxed);
+        let of = |per_note: bool| if per_note { own } else { all };
+        let random = of(m.random.per_note);
+        for (i, turns) in [
+            (s::LFO1, of(m.lfo[0].per_note).lfo[0]),
+            (s::LFO2, of(m.lfo[1].per_note).lfo[1]),
+            (s::ENV, own.let_go().map_or(own.age, |t| -t - f32::MIN_POSITIVE) as f64),
+            (s::STEPS, of(m.steps.per_note).steps),
+            (s::RANDOM, random.random),
+            (s::GESTURE, of(m.gesture_per_note).gesture),
+        ] {
+            self.turns[i].store(turns.to_bits(), Ordering::Relaxed);
+        }
+        self.seed.store(random.seed, Ordering::Relaxed);
+    }
 }
 
 impl Shared {
@@ -767,6 +806,8 @@ pub struct PvSynth {
     sample_rate: f32,
     /// Last pitch-bend wheel value in -1..1 (re-scaled whenever the bend range changes).
     bend: f32,
+    /// Last mod-wheel value, 0..1.
+    wheel: f32,
     /// The output limiter's gain (1 = not limiting).
     limit_gain: f32,
     /// Post-output signature effects chain (DIODE, PHASER, CHORUS, DELAY, REVERB).
@@ -784,7 +825,7 @@ struct Gone;
 impl Drop for Gone {
     fn drop(&mut self) {
         #[cfg(test)]
-        tests::DROPPED.fetch_add(1, Ordering::SeqCst);
+        tests::DROPPED.set(tests::DROPPED.get() + 1);
         diag("drop: done");
     }
 }
@@ -860,6 +901,7 @@ impl Default for PvSynth {
                 path_version: AtomicU32::new(0),
                 gesture_armed: AtomicBool::new(false),
                 tempo: AtomicF32::new(DEFAULT_TEMPO),
+                mods: ModView::default(),
                 gui_notes: Mutex::new(gui_notes),
                 info: Mutex::new(SampleInfo {
                     status: "No sample loaded".into(),
@@ -892,6 +934,7 @@ impl Default for PvSynth {
             beat_length: 0.0,
             sample_rate: 48_000.0,
             bend: 0.0,
+            wheel: 0.0,
             limit_gain: 1.0,
             fx_chain: fx::Chain::new(48_000.0),
             fx_slots: [0; fx::SLOTS],
@@ -1279,7 +1322,15 @@ impl Plugin for PvSynth {
             velocity_start: self.params.velocity_start.value(),
             velocity_smear: self.params.velocity_smear.value(),
             velocity_bright: self.params.velocity_bright.value(),
+            // The MOD page's, per voice.
+            pitch: 0.0,
+            position_offset: 0.0,
         };
+        let mut mods = self.params.modulation.value();
+        mods.wheel = self.wheel;
+        mods.gesture_rate = gesture_rate;
+        mods.gesture_beats = synced.then_some(length as f64);
+        self.engine.set_modulation(&mods);
 
         let env = EnvParams::from_ms(
             self.params.attack.value(),
@@ -1350,7 +1401,13 @@ impl Plugin for PvSynth {
             let chunk = (total_samples - idx).min(fx::FX_BLOCK);
             let chunk_beat = fx_start_beat.map(|b| b + idx as f64 * beats_per_sample);
             let fx_clock = fx::Clock { tempo: fx_tempo, beat: chunk_beat };
-            let (settings, fx_order) = self.fx_settings(chunk as u32);
+            self.engine.modulate(
+                chunk,
+                &modulation::Clock { sample_rate: self.sample_rate, beats_per_sample, beat: chunk_beat },
+                hop.loop_mode,
+            );
+            let (mut settings, fx_order) = self.fx_settings(chunk as u32);
+            modulation::move_fx(self.engine.fx_by(), &mut settings);
             self.fx_chain.update(&settings, &fx_clock);
             let latency = self.fx_chain.latency();
             if latency != self.fx_latency {
@@ -1385,6 +1442,11 @@ impl Plugin for PvSynth {
                         }
                         // CC 120 (all sound off) / 123 (all notes off).
                         NoteEvent::MidiCC { cc: 120 | 123, .. } => self.engine.all_notes_off(),
+                        // The mod wheel, for the MOD page.
+                        NoteEvent::MidiCC { cc: 1, value, .. } => {
+                            self.wheel = value;
+                            self.engine.set_wheel(value);
+                        }
                         _ => {}
                     }
                     next_event = context.next_event();
@@ -1434,6 +1496,9 @@ impl Plugin for PvSynth {
         self.shared
             .playhead
             .store(self.engine.position(), Ordering::Relaxed);
+        mods.wheel = self.wheel;
+        let (own, all) = self.engine.sources();
+        self.shared.mods.show(&mods, own, all);
         let held = self.engine.held_notes();
         self.shared.held_notes[0].store(held as u64, Ordering::Relaxed);
         self.shared.held_notes[1].store((held >> 64) as u64, Ordering::Relaxed);
@@ -1481,8 +1546,10 @@ clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {
-    /// Instances of the plugin that have been freed.
-    pub static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        /// Instances of the plugin freed on this thread; the other tests free theirs meanwhile.
+        pub static DROPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// A host creates the CLAP and destroys it again: nothing of the instance may stay behind.
     /// One that did kept its window and thread alive after the host unloaded the plugin, which
@@ -1513,11 +1580,11 @@ mod tests {
             assert!(entry.init.unwrap()(c"".as_ptr()));
             let factory = entry.get_factory.unwrap()(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
             let id = (*(*factory).get_plugin_descriptor.unwrap()(factory, 0)).id;
-            let before = DROPPED.load(Ordering::SeqCst);
+            let before = DROPPED.get();
             let plugin = (*factory).create_plugin.unwrap()(factory, &host, id);
             assert!((*plugin).init.unwrap()(plugin));
             (*plugin).destroy.unwrap()(plugin);
-            assert_eq!(DROPPED.load(Ordering::SeqCst), before + 1, "the destroyed instance is still alive");
+            assert_eq!(DROPPED.get(), before + 1, "the destroyed instance is still alive");
             entry.deinit.unwrap()();
         }
     }
@@ -1883,6 +1950,7 @@ mod tests {
                 velocity_start: 0.0,
                 velocity_smear: 0.0,
                 velocity_bright: 0.0,
+                ..Default::default()
             };
             for v in 0..voices {
                 let semi = ratio_pitch + (v as i32) * 4;

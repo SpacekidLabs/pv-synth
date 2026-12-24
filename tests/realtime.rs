@@ -3,6 +3,7 @@ use pvsynth::{
     analysis::Analysis,
     engine::{Engine, EnvParams, HopParams, MAX_VOICES},
     gesture::PATH_POINTS,
+    modulation::{Clock, Modulation, SOURCES, TARGETS},
     tuning::TuningSource,
     LoopMode,
 };
@@ -96,6 +97,14 @@ fn playing_never_allocates() {
                     morph_shift: 5.0,
                     ..Default::default()
                 };
+                // The MOD page with every source on every target, but not in the first round.
+                let mut mods = Modulation { wheel: 0.5, gesture_rate: 1.0 / 20_000.0, ..Default::default() };
+                if round > 0 {
+                    mods.amounts = [[0.1; TARGETS]; SOURCES];
+                    mods.lfo[0].smooth = 0.5;
+                }
+                engine.set_modulation(&mods);
+                let clock = Clock { sample_rate: sr, beats_per_sample: 1.0 / 24_000.0, beat: gesture.then_some(3.0) };
                 engine.set_drone(round == 1, &p);
                 for i in 0..20u8 {
                     engine.refresh_tuning();
@@ -106,7 +115,10 @@ fn playing_never_allocates() {
                         engine.choke(60 + i, i % 17, None);
                         engine.seek(0.4);
                     }
-                    for _ in 0..1_000 {
+                    for s in 0..1_000 {
+                        if s % 32 == 0 {
+                            engine.modulate(32, &clock, loop_mode);
+                        }
                         engine.next_frame(&p, &env);
                     }
                     engine.voice_positions(&mut positions);
