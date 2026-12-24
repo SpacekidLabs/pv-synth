@@ -31,4 +31,6 @@ jobs:
         run: cargo test --locked -p egui-baseview
       - name: "Test the nih_plug_egui patch (one-click edits held open for the host)"
         run: cargo test --locked -p nih_plug_egui
+      - name: "Test the baseview patch (file drops on Linux, the part without X11)"
+        run: cargo test --manifest-path vendor/baseview/Cargo.toml --lib
       - run: cargo xtask bundle pvsynth --release

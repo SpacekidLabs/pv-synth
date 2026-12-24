@@ -89,5 +89,7 @@ clap-wrapper = { path = "vendor/clap-wrapper" }
 nih_plug = { path = "vendor/nih_plug" }
 nih_plug_egui = { path = "vendor/nih_plug_egui" }
 
+# vendor/baseview (file drops on Linux, see its PVSYNTH-PATCH.md) isn't here: the two crates that
+# need it name its path, because a patch would also replace the standalone's other revision.
 [patch."https://github.com/BillyDM/egui-baseview.git"]
 egui-baseview = { path = "vendor/egui-baseview" }
