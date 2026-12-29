@@ -11,3 +11,7 @@ Windows keyboard focus: the window takes focus only while a text field is being 
 # Pace patch
 
 The window is no longer worked out and drawn on every tick of its timer (66 times a second). `src/pace.rs` decides: at once after the mouse, a key, a drop or a resize; as fast as the editor asks while the picture changes; about ten times a second once nothing has moved for 0.4 s. A picture that didn't change goes to the GPU only twice a second. The vendored nih_plug_egui no longer asks for a redraw on every tick. Tests: `cargo test -p egui-baseview`.
+
+# Letters patch
+
+2026-12-29: `src/renderer/opengl/renderer.rs` sends the whole sheet of letters to the graphics card once more, a moment after letters were added to it. In 1 of about 130 openings of a window on a Mac the added letters never showed (the digits of a new preset's values were missing for as long as the window was open). The cause is not known; every upload that was read back was complete. Tested by throwing the uploads away on purpose: the letters are back within a second.

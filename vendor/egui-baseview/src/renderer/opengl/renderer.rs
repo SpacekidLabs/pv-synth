@@ -35,6 +35,8 @@ impl Default for GraphicsConfig {
 pub struct Renderer {
     glow_context: Arc<egui_glow::glow::Context>,
     painter: Painter,
+    /// When letters were last added to the sheet on the graphics card (letters patch).
+    letters: Option<std::time::Instant>,
 }
 
 impl Renderer {
@@ -64,6 +66,7 @@ impl Renderer {
         Ok(Self {
             glow_context,
             painter,
+            letters: None,
         })
     }
 
@@ -103,7 +106,22 @@ impl Renderer {
         }
 
         for (id, image_delta) in &textures_delta.set {
+            if *id == egui::TextureId::default() && image_delta.pos.is_some() {
+                self.letters.get_or_insert_with(std::time::Instant::now);
+            }
             self.painter.set_texture(*id, image_delta);
+        }
+        // Local patch (SpaceKidLabs, 2026-12-29): once in a while letters added to the sheet
+        // never arrived on the graphics card, and stayed invisible for as long as the window
+        // was open (seen on macOS, cause not found). A moment after letters were added the
+        // whole sheet is sent again, so they can't stay lost.
+        if self.letters.is_some_and(|at| at.elapsed() > std::time::Duration::from_millis(250)) {
+            self.letters = None;
+            let sheet = egui::epaint::ImageDelta::full(
+                egui_ctx.fonts(|f| f.image()),
+                egui::TextureOptions::LINEAR,
+            );
+            self.painter.set_texture(egui::TextureId::default(), &sheet);
         }
 
         let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
