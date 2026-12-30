@@ -338,6 +338,7 @@ class WrapAsAUV2 : public ausdk::AUBase,
 
   OSStatus SaveState(CFPropertyListRef *ptPList) override;
   OSStatus RestoreState(CFPropertyListRef plist) override;
+  void readValuesBack();  // SpaceKidLabs, see PATCH.md
 
   // render
   OSStatus Render(AudioUnitRenderActionFlags &inFlags, const AudioTimeStamp &inTimeStamp,

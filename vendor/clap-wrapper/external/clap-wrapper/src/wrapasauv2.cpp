@@ -1268,6 +1268,21 @@ OSStatus WrapAsAUV2::SaveState(CFPropertyListRef *ptPList)
   return noErr;
 }
 
+// SpaceKidLabs: the AU keeps its own copy of the values, and that copy is what the host reads. After a
+// state is loaded it has to be read again from the plugin (see PATCH.md). Only the values: they go
+// straight into the copy, so nothing is sent to the plugin, and names and groups stay as they are.
+void WrapAsAUV2::readValuesBack()
+{
+  auto *p = _plugin->_ext._params;
+  if (!p) return;
+  auto guarantee_mainthread = _plugin->AlwaysMainThread();
+  for (const auto &param : _parametertree)
+  {
+    double value;
+    if (p->get_value(_plugin->_plugin, param.first, &value)) Globals()->SetParameter(param.first, value);
+  }
+}
+
 OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
 {
   if (!plist) return kAudioUnitErr_InvalidParameter;
@@ -1307,6 +1322,7 @@ OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
 
       chunk.setData(streamData, numBytes);
       _plugin->_ext._state->load(_plugin->_plugin, chunk);
+      readValuesBack();
     }
     return noErr;
   }
@@ -1330,6 +1346,7 @@ OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
       Clap::StateMemento chunk;
       chunk.setData(pData, lLen);
       _plugin->_ext._state->load(_plugin->_plugin, chunk);
+      readValuesBack();
     }
   }
   return noErr;

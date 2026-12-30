@@ -5,6 +5,8 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // SpaceKidLabs: a change in the wrapper itself has to be compiled too (see PATCH.md).
+    println!("cargo:rerun-if-changed=external/clap-wrapper/src");
 
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let debug = std::env::var("DEBUG").unwrap() == "true";
