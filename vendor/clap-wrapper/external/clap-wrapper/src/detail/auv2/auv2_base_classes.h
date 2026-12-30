@@ -537,6 +537,7 @@ class WrapAsAUV2 : public ausdk::AUBase,
   std::shared_ptr<Clap::Plugin> _plugin = nullptr;
 
   std::unique_ptr<Clap::AUv2::ProcessAdapter> _processAdapter;
+  std::map<AudioUnitParameterID, double> _setWhileStopped;  // SpaceKidLabs, see PATCH.md
   std::atomic<bool> _initialized = false;
 
   // some info about the wrapped clap

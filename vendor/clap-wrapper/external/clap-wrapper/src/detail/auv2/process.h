@@ -31,6 +31,8 @@
 #include "../clap/automation.h"
 #include "parameter.h"
 #include <map>
+#include <mutex>
+#include <pthread.h>
 
 namespace Clap::AUv2
 {
@@ -70,6 +72,29 @@ struct ProcessData
   Float64 _currentDownBeat;
 };
 
+// SpaceKidLabs (PATCH.md): a lock the audio thread may take. Whoever holds it is hurried along while the
+// audio thread waits, and the same thread may take it twice.
+struct AudioLock
+{
+  AudioLock()
+  {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&_m, &a);
+    pthread_mutexattr_destroy(&a);
+  }
+  ~AudioLock() { pthread_mutex_destroy(&_m); }
+  AudioLock(const AudioLock &) = delete;
+  AudioLock &operator=(const AudioLock &) = delete;
+  void lock() { pthread_mutex_lock(&_m); }
+  void unlock() { pthread_mutex_unlock(&_m); }
+
+ private:
+  pthread_mutex_t _m;
+};
+
 typedef union clap_multi_event
 {
   clap_event_header_t header;
@@ -102,6 +127,10 @@ class ProcessAdapter
   void addMIDIEvent(UInt32 inStatus, UInt32 inData1, UInt32 inData2, UInt32 inOffsetSampleFrame);
   void addParameterEvent(const clap_param_info_t &info, double value, uint32_t inOffsetSampleFrame);
   // void startNote()
+
+  // SpaceKidLabs (PATCH.md): knob moves from the host that no block has taken yet
+  void giveWaitingKnobMoves();  // to the plugin now, e.g. before its state is saved
+  void dropWaitingKnobMoves();  // never, e.g. before a state is loaded
   ~ProcessAdapter();
 
  private:
@@ -153,6 +182,14 @@ class ProcessAdapter
   float *_silent_output = nullptr;
 
   clap_process_t _processData = {-1, 0, &_transport, nullptr, nullptr, 0, 0, &_in_events, &_out_events};
+
+  // SpaceKidLabs (PATCH.md): events can come from any thread, also while a block is being played. They
+  // wait in _waiting; _events belongs to the block that is played.
+  void addEvent(const clap_multi_event_t &event);
+  std::vector<clap_multi_event_t> takeWaitingKnobMoves();
+  std::vector<clap_multi_event_t> _waiting;
+  AudioLock _waitingLock;  // held for a moment, to add or take events
+  AudioLock _playingLock;  // held while the plugin plays a block or gets knob moves outside of one
 
   std::vector<clap_multi_event_t> _events;
   std::vector<size_t> _eventindices;

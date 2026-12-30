@@ -145,6 +145,8 @@ void ProcessAdapter::setupProcessing(ausdk::AUScope &audioInputs, ausdk::AUScope
   _events.reserve(8192);
   _eventindices.clear();
   _eventindices.reserve(_events.capacity());
+  _waiting.clear();
+  _waiting.reserve(8192);
 
   _out_events.ctx = this;
 
@@ -172,7 +174,6 @@ void ProcessAdapter::sortEventIndices()
 
 void ProcessAdapter::process(ProcessData &data)
 {
-  sortEventIndices();
   _processData.frames_count = data.numSamples;
   _transport.flags = 0;
 
@@ -268,6 +269,15 @@ void ProcessAdapter::process(ProcessData &data)
     }
   }
 #endif
+
+  // SpaceKidLabs (PATCH.md): this block's events; what comes in from here on is for the next one
+  std::lock_guard<AudioLock> p(_playingLock);
+  {
+    std::lock_guard<AudioLock> w(_waitingLock);
+    _events.swap(_waiting);
+  }
+  for (size_t i = 0; i < _events.size(); ++i) _eventindices.emplace_back(i);
+  sortEventIndices();
 
   _plugin->process(_plugin, &_processData);
 
@@ -508,8 +518,7 @@ void ProcessAdapter::addMIDIEvent(UInt32 inStatus, UInt32 inData1, UInt32 inData
         n.midi.data[1] = inData1;
         n.midi.data[2] = inData2;
       }
-      this->_eventindices.emplace_back((this->_events.size()));
-      this->_events.emplace_back(n);
+      addEvent(n);
       removeFromActiveNotes(&n.note);
       this->output_events_try_push(&this->_out_events, &n.header);
       break;
@@ -537,8 +546,7 @@ void ProcessAdapter::addMIDIEvent(UInt32 inStatus, UInt32 inData1, UInt32 inData
         n.midi.data[2] = inData2;
       }
 
-      this->_eventindices.emplace_back((this->_events.size()));
-      this->_events.emplace_back(n);
+      addEvent(n);
       addToActiveNotes(&n.note);
 
       this->output_events_try_push(&this->_out_events, &n.header);
@@ -557,8 +565,7 @@ void ProcessAdapter::addMIDIEvent(UInt32 inStatus, UInt32 inData1, UInt32 inData
       n.midi.data[1] = inData1;
       n.midi.data[2] = inData2;
 
-      this->_eventindices.emplace_back((this->_events.size()));
-      this->_events.emplace_back(n);
+      addEvent(n);
       break;
     case 0xF:
       break;
@@ -583,7 +590,47 @@ void ProcessAdapter::addParameterEvent(const clap_param_info_t &info, double val
   n.param.channel = -1;
   n.param.note_id = -1;
 
-  this->_eventindices.emplace_back(this->_events.size());
-  this->_events.emplace_back(n);
+  addEvent(n);
+}
+
+void ProcessAdapter::addEvent(const clap_multi_event_t &event)
+{
+  std::lock_guard<AudioLock> w(_waitingLock);
+  _waiting.emplace_back(event);
+}
+
+std::vector<clap_multi_event_t> ProcessAdapter::takeWaitingKnobMoves()
+{
+  std::vector<clap_multi_event_t> moves;
+  std::lock_guard<AudioLock> w(_waitingLock);
+  auto isMove = [](const clap_multi_event_t &e) { return e.header.type == CLAP_EVENT_PARAM_VALUE; };
+  std::copy_if(_waiting.begin(), _waiting.end(), std::back_inserter(moves), isMove);
+  _waiting.erase(std::remove_if(_waiting.begin(), _waiting.end(), isMove), _waiting.end());
+  return moves;
+}
+
+void ProcessAdapter::giveWaitingKnobMoves()
+{
+  std::lock_guard<AudioLock> p(_playingLock);  // a block that has taken some already is played to its end
+  auto moves = takeWaitingKnobMoves();
+  if (moves.empty() || !_ext_params) return;
+  std::stable_sort(moves.begin(), moves.end(),
+                   [](const auto &a, const auto &b) { return a.header.time < b.header.time; });
+  clap_input_events_t in;
+  in.ctx = &moves;
+  in.size = [](const clap_input_events_t *l)
+  { return (uint32_t) static_cast<std::vector<clap_multi_event_t> *>(l->ctx)->size(); };
+  in.get = [](const clap_input_events_t *l, uint32_t i) -> const clap_event_header_t *
+  {
+    auto &m = *static_cast<std::vector<clap_multi_event_t> *>(l->ctx);
+    return i < m.size() ? &m[i].header : nullptr;
+  };
+  _ext_params->flush(_plugin, &in, &_out_events);
+}
+
+void ProcessAdapter::dropWaitingKnobMoves()
+{
+  std::lock_guard<AudioLock> p(_playingLock);
+  takeWaitingKnobMoves();
 }
 }  // namespace Clap::AUv2

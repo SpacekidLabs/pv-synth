@@ -557,6 +557,10 @@ OSStatus WrapAsAUV2::SetParameter(AudioUnitParameterID inID, AudioUnitScope inSc
         _processAdapter->addParameterEvent(param, inValue, inBufferOffsetInFrames);
       }
     }
+    else
+    {
+      _setWhileStopped[inID] = inValue;  // SpaceKidLabs (PATCH.md): the plugin gets it when it starts
+    }
   }
   return AUBase::SetParameter(inID, inScope, inElement, inValue, inBufferOffsetInFrames);
 }
@@ -1003,6 +1007,13 @@ void WrapAsAUV2::activateCLAP()
     _plugin->activate();
     _plugin->start_processing();
     _initialized = true;
+    for (const auto &set : _setWhileStopped)
+    {
+      auto param = _parametertree.find(set.first);
+      if (param != _parametertree.end())
+        _processAdapter->addParameterEvent(param->second->info(), set.second, 0);
+    }
+    _setWhileStopped.clear();
   }
 }
 
@@ -1011,6 +1022,11 @@ void WrapAsAUV2::deactivateCLAP()
   if (_plugin)
   {
     _initialized = false;
+    if (_processAdapter)
+    {
+      auto it_is = _plugin->AlwaysAudioThread();
+      _processAdapter->giveWaitingKnobMoves();  // SpaceKidLabs (PATCH.md)
+    }
     _processAdapter.reset();
     _plugin->stop_processing();
     _plugin->deactivate();
@@ -1206,6 +1222,13 @@ OSStatus WrapAsAUV2::SaveState(CFPropertyListRef *ptPList)
 
   if (!IsInitialized()) return kAudioUnitErr_Uninitialized;
 
+  if (_processAdapter)
+  {
+    // SpaceKidLabs (PATCH.md): a knob the host has just turned belongs in the state
+    auto it_is = _plugin->AlwaysAudioThread();
+    _processAdapter->giveWaitingKnobMoves();
+  }
+
   auto guarantee_mainthread = _plugin->AlwaysMainThread();
 
   if (!_plugin->_ext._state)
@@ -1321,6 +1344,7 @@ OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
       UInt8 *streamData = (UInt8 *)(CFDataGetBytePtr(juceData));
 
       chunk.setData(streamData, numBytes);
+      if (_processAdapter) _processAdapter->dropWaitingKnobMoves();  // SpaceKidLabs (PATCH.md): older than the state
       _plugin->_ext._state->load(_plugin->_plugin, chunk);
       readValuesBack();
     }
@@ -1345,6 +1369,7 @@ OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
     {
       Clap::StateMemento chunk;
       chunk.setData(pData, lLen);
+      if (_processAdapter) _processAdapter->dropWaitingKnobMoves();  // SpaceKidLabs (PATCH.md): older than the state
       _plugin->_ext._state->load(_plugin->_plugin, chunk);
       readValuesBack();
     }
