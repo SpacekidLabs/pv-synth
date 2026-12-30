@@ -452,8 +452,15 @@ fn header(
     st: &mut EditorState,
 ) {
     let loading = shared.loading.load(Ordering::Acquire);
-    if let Some((path, for_b)) = PICKED.lock().unwrap().take() {
-        load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) });
+    let picked = PICKED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match picked {
+        Some(Ok((path, for_b))) => load(if for_b { Task::LoadFileB(path) } else { Task::LoadFile(path) }),
+        Some(Err(DialogFailed)) => {
+            let mut info = shared.info.lock().unwrap();
+            info.status = "Couldn't open: drop the file here".into();
+            info.error = true;
+        }
+        None => {}
     }
     const LEFT: f32 = 250.0;
     const H: f32 = 68.0;
@@ -1885,9 +1892,20 @@ fn browser_contents(
 /// editor's frame: the dialog is modal, and when it takes focus the host tells the editor,
 /// which is still in its frame. That re-entry aborted Live (same crash as datamos#2).
 static DIALOG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The file chosen in the dialog, picked up by the next frame.
-/// The second field says it's for sample B.
-static PICKED: std::sync::Mutex<Option<(std::path::PathBuf, bool)>> = std::sync::Mutex::new(None);
+/// What came out of the dialog, picked up by the next frame: the file and whether it's for
+/// sample B, or that the dialog failed.
+static PICKED: std::sync::Mutex<Option<Picked>> = std::sync::Mutex::new(None);
+type Picked = Result<(std::path::PathBuf, bool), DialogFailed>;
+struct DialogFailed;
+
+/// Runs the dialog. When the system doesn't give it a window or a file, `rfd` panics, and nothing
+/// above this on the main queue can catch that: it takes the host down.
+fn pick(dialog: impl FnOnce() -> Option<std::path::PathBuf>, for_b: bool) -> Option<Picked> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(dialog)) {
+        Ok(path) => path.map(|p| Ok((p, for_b))),
+        Err(_) => Some(Err(DialogFailed)),
+    }
+}
 
 fn open_dialog(ctx: &egui::Context, for_b: bool) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -1895,20 +1913,18 @@ fn open_dialog(ctx: &egui::Context, for_b: bool) {
         return;
     }
     let ctx = ctx.clone();
-    let pick = move || {
-        let path = rfd::FileDialog::new()
-            .add_filter("Audio", &AUDIO_EXTENSIONS)
-            .pick_file();
-        if let Some(path) = path {
-            *PICKED.lock().unwrap() = Some((path, for_b));
+    let open = move || {
+        let picked = pick(|| rfd::FileDialog::new().add_filter("Audio", &AUDIO_EXTENSIONS).pick_file(), for_b);
+        if picked.is_some() {
+            *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = picked;
             ctx.request_repaint();
         }
         DIALOG_OPEN.store(false, SeqCst);
     };
     #[cfg(target_os = "macos")]
-    dispatch2::DispatchQueue::main().exec_async(pick);
+    dispatch2::DispatchQueue::main().exec_async(open);
     #[cfg(not(target_os = "macos"))]
-    std::thread::spawn(pick);
+    std::thread::spawn(open);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1992,5 +2008,18 @@ mod size_tests {
         assert_eq!(window_size_for(10.0), (720, 450));
         assert_eq!(window_size_for(9999.0), (1920, 1200));
         assert!((zoom_for(1920) - 2.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dialog fails inside the system's code: the host stays up and the window says so.
+    #[test]
+    fn a_dialog_that_panics_is_caught() {
+        assert!(matches!(pick(|| panic!("no window"), false), Some(Err(DialogFailed))));
+        assert!(pick(|| None, false).is_none(), "cancelled");
+        assert!(matches!(pick(|| Some("a.wav".into()), true), Some(Ok((p, true))) if p.ends_with("a.wav")));
     }
 }

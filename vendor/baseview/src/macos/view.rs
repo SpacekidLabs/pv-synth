@@ -39,7 +39,7 @@ macro_rules! add_simple_mouse_class_method {
     ($class:ident, $sel:ident, $event:expr) => {
         #[allow(non_snake_case)]
         extern "C" fn $sel(this: &Object, _: Sel, _: id){
-            let state = unsafe { WindowState::from_view(this) };
+            let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
             state.trigger_event(Event::Mouse($event));
         }
@@ -57,7 +57,7 @@ macro_rules! add_mouse_button_class_method {
     ($class:ident, $sel:ident, $event_ty:ident, $button:expr) => {
         #[allow(non_snake_case)]
         extern "C" fn $sel(this: &Object, _: Sel, event: id){
-            let state = unsafe { WindowState::from_view(this) };
+            let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
             let modifiers = unsafe { NSEvent::modifierFlags(event) };
 
@@ -78,7 +78,7 @@ macro_rules! add_simple_keyboard_class_method {
     ($class:ident, $sel:ident) => {
         #[allow(non_snake_case)]
         extern "C" fn $sel(this: &Object, _: Sel, event: id){
-            let state = unsafe { WindowState::from_view(this) };
+            let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
             if let Some(key_event) = state.process_native_key_event(event){
                 let status = state.trigger_event(Event::Keyboard(key_event));
@@ -242,7 +242,7 @@ extern "C" fn accepts_first_mouse(_this: &Object, _sel: Sel, _event: id) -> BOOL
 }
 
 extern "C" fn become_first_responder(this: &Object, _sel: Sel) -> BOOL {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return YES };
     let is_key_window = unsafe {
         let window: id = msg_send![this, window];
         let is_key_window: BOOL = msg_send![window, isKeyWindow];
@@ -255,13 +255,13 @@ extern "C" fn become_first_responder(this: &Object, _sel: Sel) -> BOOL {
 }
 
 extern "C" fn resign_first_responder(this: &Object, _sel: Sel) -> BOOL {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return YES };
     state.trigger_deferrable_event(Event::Window(WindowEvent::Unfocused));
     YES
 }
 
 extern "C" fn window_should_close(this: &Object, _: Sel, _sender: id) -> BOOL {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return NO };
 
     state.trigger_event(Event::Window(WindowEvent::WillClose));
 
@@ -289,7 +289,7 @@ extern "C" fn view_did_change_backing_properties(this: &Object, _: Sel, _: id) {
         let scale_factor: f64 =
             if ns_window.is_null() { 1.0 } else { NSWindow::backingScaleFactor(ns_window) };
 
-        let state = WindowState::from_view(this);
+        let Some(state) = WindowState::from_view(this) else { return };
 
         let bounds: NSRect = msg_send![this, bounds];
 
@@ -387,7 +387,7 @@ extern "C" fn update_tracking_areas(this: &Object, _self: Sel, _: id) {
 }
 
 extern "C" fn mouse_moved(this: &Object, _sel: Sel, event: id) {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
     let point: NSPoint = unsafe {
         let point = NSEvent::locationInWindow(event);
@@ -405,7 +405,7 @@ extern "C" fn mouse_moved(this: &Object, _sel: Sel, event: id) {
 }
 
 extern "C" fn scroll_wheel(this: &Object, _: Sel, event: id) {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
     let delta = unsafe {
         let x = NSEvent::scrollingDeltaX(event) as f32;
@@ -466,7 +466,7 @@ fn on_event(window_state: &WindowState, event: MouseEvent) -> NSUInteger {
 }
 
 extern "C" fn dragging_entered(this: &Object, _sel: Sel, sender: id) -> NSUInteger {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return NSDragOperationNone };
     let modifiers = state.keyboard_state().last_mods();
     let drop_data = get_drop_data(sender);
 
@@ -480,7 +480,7 @@ extern "C" fn dragging_entered(this: &Object, _sel: Sel, sender: id) -> NSUInteg
 }
 
 extern "C" fn dragging_updated(this: &Object, _sel: Sel, sender: id) -> NSUInteger {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return NSDragOperationNone };
     let modifiers = state.keyboard_state().last_mods();
     let drop_data = get_drop_data(sender);
 
@@ -501,7 +501,7 @@ extern "C" fn prepare_for_drag_operation(_this: &Object, _sel: Sel, _sender: id)
 }
 
 extern "C" fn perform_drag_operation(this: &Object, _sel: Sel, sender: id) -> BOOL {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return NO };
     let modifiers = state.keyboard_state().last_mods();
     let drop_data = get_drop_data(sender);
 
@@ -519,14 +519,14 @@ extern "C" fn perform_drag_operation(this: &Object, _sel: Sel, sender: id) -> BO
 }
 
 extern "C" fn dragging_exited(this: &Object, _sel: Sel, _sender: id) {
-    let state = unsafe { WindowState::from_view(this) };
+    let Some(state) = (unsafe { WindowState::from_view(this) }) else { return };
 
     on_event(&state, MouseEvent::DragLeft);
 }
 
 extern "C" fn handle_notification(this: &Object, _cmd: Sel, notification: id) {
     unsafe {
-        let state = WindowState::from_view(this);
+        let Some(state) = WindowState::from_view(this) else { return };
 
         // The subject of the notication, in this case an NSWindow object.
         let notification_object: id = msg_send![notification, object];

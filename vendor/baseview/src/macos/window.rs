@@ -11,7 +11,7 @@ use cocoa::appkit::{
 use cocoa::base::{id, nil, BOOL, NO, YES};
 use cocoa::foundation::{NSAutoreleasePool, NSPoint, NSRect, NSSize, NSString};
 use core_foundation::runloop::{
-    CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, __CFRunLoopTimer, kCFRunLoopDefaultMode,
+    __CFRunLoopTimer, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext,
 };
 use keyboard_types::KeyboardEvent;
 use objc::class;
@@ -75,7 +75,8 @@ impl WindowInner {
 
             unsafe {
                 // Take back ownership of the NSView's Rc<WindowState>
-                let state_ptr: *const c_void = *(*self.ns_view).get_ivar(BASEVIEW_STATE_IVAR);
+                let state_ptr: *mut c_void = *(*self.ns_view).get_ivar(BASEVIEW_STATE_IVAR);
+                (*self.ns_view).set_ivar(BASEVIEW_STATE_IVAR, ptr::null_mut::<c_void>());
                 let window_state = Rc::from_raw(state_ptr as *mut WindowState);
 
                 // Cancel the frame timer
@@ -274,7 +275,7 @@ impl<'a> Window<'a> {
         let window_state_ptr = Rc::into_raw(Rc::clone(&window_state));
 
         unsafe {
-            (*ns_view).set_ivar(BASEVIEW_STATE_IVAR, window_state_ptr as *const c_void);
+            (*ns_view).set_ivar(BASEVIEW_STATE_IVAR, window_state_ptr as *mut c_void);
 
             WindowState::setup_timer(window_state_ptr);
         }
@@ -373,21 +374,34 @@ impl WindowState {
     /// This method returns a cloned `Rc<WindowState>` rather than just a `&WindowState`, since the
     /// original `Rc<WindowState>` owned by the `NSView` can be dropped at any time
     /// (including during an event handler).
-    pub(super) unsafe fn from_view(view: &Object) -> Rc<WindowState> {
-        let state_ptr: *const c_void = *view.get_ivar(BASEVIEW_STATE_IVAR);
+    ///
+    /// Local patch: `None` once the window is closed. The view can outlive its state: an `NSWindow`
+    /// keeps the view a mouse button went down in, and sends it the rest of that drag.
+    pub(super) unsafe fn from_view(view: &Object) -> Option<Rc<WindowState>> {
+        // `create_view` leaves it null, and so does `WindowInner::close`.
+        let state_ptr: *mut c_void = *view.get_ivar(BASEVIEW_STATE_IVAR);
+        if state_ptr.is_null() {
+            return None;
+        }
 
         let state_rc = Rc::from_raw(state_ptr as *const WindowState);
         let state = Rc::clone(&state_rc);
         let _ = Rc::into_raw(state_rc);
 
-        state
+        Some(state)
     }
 
     /// Trigger the event immediately and return the event status.
-    /// Will panic if `window_handler` is already borrowed (see `trigger_deferrable_event`).
+    ///
+    /// Local patch: a host may handle events while the handler is busy, for example when it is
+    /// told about a moved knob. Upstream panics then, which takes the host down. The event is
+    /// kept instead, until the handler is done, and counts as captured.
     pub(super) fn trigger_event(&self, event: Event) -> EventStatus {
+        let Ok(mut window_handler) = self.window_handler.try_borrow_mut() else {
+            self.deferred_events.borrow_mut().push_back(event);
+            return EventStatus::Captured;
+        };
         let mut window = crate::Window::new(Window { inner: &self.window_inner });
-        let mut window_handler = self.window_handler.borrow_mut();
         let status = window_handler.on_event(&mut window, event);
         self.send_deferred_events(window_handler.as_mut());
         status
@@ -407,8 +421,9 @@ impl WindowState {
     }
 
     pub(super) fn trigger_frame(&self) {
+        // Local patch: while the handler is busy this frame is left out (see `trigger_event`).
+        let Ok(mut window_handler) = self.window_handler.try_borrow_mut() else { return };
         let mut window = crate::Window::new(Window { inner: &self.window_inner });
-        let mut window_handler = self.window_handler.borrow_mut();
         window_handler.on_frame(&mut window);
         self.send_deferred_events(window_handler.as_mut());
     }
@@ -424,7 +439,11 @@ impl WindowState {
     unsafe fn setup_timer(window_state_ptr: *const WindowState) {
         extern "C" fn timer_callback(_: *mut __CFRunLoopTimer, window_state_ptr: *mut c_void) {
             unsafe {
-                let window_state = &*(window_state_ptr as *const WindowState);
+                // Local patch: a count of its own, as in `from_view`. A host may close the window
+                // during the frame, which otherwise frees the state the frame is using.
+                let window_state_ptr = window_state_ptr as *const WindowState;
+                Rc::increment_strong_count(window_state_ptr);
+                let window_state = Rc::from_raw(window_state_ptr);
 
                 window_state.trigger_frame();
             }

@@ -18,6 +18,7 @@ pub mod engine;
 pub mod fx;
 mod fx_page;
 pub mod gesture;
+mod folders;
 pub mod library;
 pub mod loader;
 mod mod_page;

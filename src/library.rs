@@ -6,6 +6,7 @@
 //! it was made from.
 
 use crate::embed::EmbeddedAudio;
+use crate::folders;
 use crate::{gesture, PvParams, SampleSettings, Shared, Task};
 use nih_plug::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -260,25 +261,27 @@ pub fn user_dir() -> Option<PathBuf> {
     user_dirs().into_iter().next()
 }
 
-/// Where user sounds are read from: the folder they're saved to first. On Linux also
-/// ~/.local/share when XDG_DATA_HOME points elsewhere (a Flatpak host, pv-synth#35), where
-/// 0.3.2 and older saved them.
+/// Where user sounds are read from: the folder they're saved to first (see `folders`). On Linux also
+/// ~/.local/share when XDG_DATA_HOME points elsewhere (pv-synth#35), where 0.3.2 and older saved them.
 fn user_dirs() -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let bases: Vec<PathBuf> = env_dir("HOME").map(|h| h.join("Library/Application Support")).into_iter().collect();
-    #[cfg(target_os = "windows")]
-    let bases: Vec<PathBuf> = env_dir("APPDATA")
-        .or_else(|| env_dir("USERPROFILE").map(|p| p.join("AppData").join("Roaming")))
-        .into_iter()
-        .collect();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let bases: Vec<PathBuf> = {
-        let home = env_dir("HOME").map(|h| h.join(".local/share"));
-        let mut b: Vec<PathBuf> = env_dir("XDG_DATA_HOME").into_iter().chain(home).collect();
-        b.dedup();
-        b
-    };
-    bases.into_iter().map(|b| b.join("SpaceKidLabs").join("PV Synth").join("User Sounds")).collect()
+    if cfg!(target_os = "macos") {
+        env_dir("HOME").map_or(Vec::new(), |h| folders::mac(&h, "Library/Application Support/SpaceKidLabs/PV Synth/User Sounds"))
+    } else if cfg!(target_os = "windows") {
+        env_dir("APPDATA")
+            .or_else(|| env_dir("USERPROFILE").map(|p| p.join("AppData").join("Roaming")))
+            .map(|b| b.join("SpaceKidLabs").join("PV Synth").join("User Sounds"))
+            .into_iter()
+            .collect()
+    } else {
+        let sub = "SpaceKidLabs/PV Synth/User Sounds";
+        let mut dirs = folders::linux(sub);
+        if let Some(home) = env_dir("HOME").map(|h| h.join(".local/share").join(sub)) {
+            if !dirs.contains(&home) {
+                dirs.push(home);
+            }
+        }
+        dirs
+    }
 }
 
 /// Set every parameter, the gesture and the sample from `sound`. The sample loads in the
@@ -432,18 +435,65 @@ fn file_name(name: &str) -> Result<String, String> {
 
 /// Save a user sound, replacing one of the same name. Returns its file.
 pub fn save_user(sound: &Sound) -> Result<PathBuf, String> {
-    let file = file_name(&sound.name)?;
-    let dir = user_dir().ok_or("no folder for user sounds")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
-    let file = dir.join(file);
+    save_in(&user_dir().ok_or("no folder for user sounds")?, sound)
+}
+
+fn save_in(dir: &Path, sound: &Sound) -> Result<PathBuf, String> {
+    let file = path_for(dir, &sound.name)?;
     let text = serde_json::to_string(sound).map_err(|e| e.to_string())?;
-    std::fs::write(&file, text).map_err(|e| format!("can't save {}: {e}", file.display()))?;
+    folders::write_whole(&file, &text).map_err(|e| format!("can't save {}: {e}", file.display()))?;
     Ok(file)
+}
+
+/// The file for this name: the one it has, or the first free one. Different names can ask for the
+/// same file ("a?b" and "a-b"); the second one gets a number, so neither is lost.
+fn path_for(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let first = file_name(name)?;
+    let stem = first.trim_end_matches(USER_EXTENSION).trim_end_matches('.');
+    let files: Vec<PathBuf> = (1..=99)
+        .map(|n| dir.join(if n == 1 { first.clone() } else { format!("{stem} {n}.{USER_EXTENSION}") }))
+        .collect();
+    // Only the case differs: on most Macs and on Windows that is the same file.
+    let named = |p: &Path| {
+        let saved: Option<Named> = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok());
+        saved.is_some_and(|s| s.name.to_lowercase() == name.to_lowercase())
+    };
+    files
+        .iter()
+        .find(|p| named(p))
+        .or_else(|| files.iter().find(|p| !p.exists()))
+        .cloned()
+        .ok_or_else(|| "too many sounds with this name".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As in fax#17: "a?b" and "a-b" are the same file name.
+    #[test]
+    fn names_that_share_a_file_name_are_both_kept() {
+        let dir = std::env::temp_dir().join(format!("pvsynth-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut sound = init_sound();
+        let mut save = |name: &str, category: &str| {
+            (sound.name, sound.category) = (name.into(), category.into());
+            save_in(&dir, &sound).unwrap()
+        };
+        let files = ["a-b", "a?b", "a*b"].map(|n| save(n, "one"));
+        // The same name again replaces its own, and nothing else.
+        assert_eq!(["a-b", "a?b", "a*b"].map(|n| save(n, "two")), files);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        for (file, name) in files.iter().zip(["a-b", "a?b", "a*b"]) {
+            let s: Sound = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert_eq!((s.name.as_str(), s.category.as_str()), (name, "two"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn factory_list_parses_and_names_are_unique() {

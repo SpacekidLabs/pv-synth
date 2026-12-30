@@ -19,7 +19,7 @@ use winapi::um::winuser::{
     XBUTTON1, XBUTTON2,
 };
 
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -34,8 +34,8 @@ use raw_window_handle::{
 const BV_WINDOW_MUST_CLOSE: UINT = WM_USER + 1;
 
 use crate::{
-    Event, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size, WindowEvent,
-    WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
+    Event, EventStatus, MouseButton, MouseCursor, MouseEvent, PhyPoint, PhySize, ScrollDelta, Size,
+    WindowEvent, WindowHandler, WindowInfo, WindowOpenOptions, WindowScalePolicy,
 };
 
 use super::cursor::cursor_to_lpcwstr;
@@ -128,6 +128,11 @@ unsafe extern "system" fn wnd_proc(
 
     let window_state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState;
     if !window_state_ptr.is_null() {
+        // Local patch: a count of its own. A host may destroy the window while the handler is
+        // busy, which otherwise frees the state it is using.
+        Rc::increment_strong_count(window_state_ptr);
+        let _alive = Rc::from_raw(window_state_ptr);
+
         let result = wnd_proc_inner(hwnd, msg, wparam, lparam, &*window_state_ptr);
 
         // If any of the above event handlers caused tasks to be pushed to the deferred tasks list,
@@ -172,8 +177,8 @@ unsafe fn wnd_proc_inner(
         WM_MOUSEMOVE => {
             let mut window = crate::Window::new(window_state.create_window());
 
-            let mut mouse_was_outside_window = window_state.mouse_was_outside_window.borrow_mut();
-            if *mouse_was_outside_window {
+            // Local patch: not borrowed while the handler runs (see `WindowState::trigger_event`).
+            if window_state.mouse_was_outside_window.replace(false) {
                 // this makes Windows track whether the mouse leaves the window.
                 // When the mouse leaves it results in a `WM_MOUSELEAVE` event.
                 let mut track_mouse = TRACKMOUSEEVENT {
@@ -185,15 +190,9 @@ unsafe fn wnd_proc_inner(
                 // Couldn't find a good way to track whether the mouse enters,
                 // but if `WM_MOUSEMOVE` happens, the mouse must have entered.
                 TrackMouseEvent(&mut track_mouse);
-                *mouse_was_outside_window = false;
 
                 let enter_event = Event::Mouse(MouseEvent::CursorEntered);
-                window_state
-                    .handler
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .on_event(&mut window, enter_event);
+                window_state.trigger_event(&mut window, enter_event);
             }
 
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -208,14 +207,14 @@ unsafe fn wnd_proc_inner(
                     .borrow()
                     .get_modifiers_from_mouse_wparam(wparam),
             });
-            window_state.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, move_event);
+            window_state.trigger_event(&mut window, move_event);
             Some(0)
         }
 
         WM_MOUSELEAVE => {
             let mut window = crate::Window::new(window_state.create_window());
             let event = Event::Mouse(MouseEvent::CursorLeft);
-            window_state.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, event);
+            window_state.trigger_event(&mut window, event);
 
             *window_state.mouse_was_outside_window.borrow_mut() = true;
             Some(0)
@@ -239,7 +238,7 @@ unsafe fn wnd_proc_inner(
                     .get_modifiers_from_mouse_wparam(wparam),
             });
 
-            window_state.handler.borrow_mut().as_mut().unwrap().on_event(&mut window, event);
+            window_state.trigger_event(&mut window, event);
 
             Some(0)
         }
@@ -297,12 +296,7 @@ unsafe fn wnd_proc_inner(
 
                 window_state.mouse_button_counter.set(mouse_button_counter);
 
-                window_state
-                    .handler
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .on_event(&mut window, Event::Mouse(event));
+                window_state.trigger_event(&mut window, Event::Mouse(event));
             }
 
             None
@@ -311,7 +305,7 @@ unsafe fn wnd_proc_inner(
             let mut window = crate::Window::new(window_state.create_window());
 
             if wparam == WIN_FRAME_TIMER {
-                window_state.handler.borrow_mut().as_mut().unwrap().on_frame(&mut window);
+                window_state.trigger_frame(&mut window);
             }
 
             Some(0)
@@ -321,12 +315,7 @@ unsafe fn wnd_proc_inner(
             {
                 let mut window = crate::Window::new(window_state.create_window());
 
-                window_state
-                    .handler
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .on_event(&mut window, Event::Window(WindowEvent::WillClose));
+                window_state.trigger_event(&mut window, Event::Window(WindowEvent::WillClose));
             }
 
             // DestroyWindow(hwnd);
@@ -341,12 +330,7 @@ unsafe fn wnd_proc_inner(
                 window_state.keyboard_state.borrow_mut().process_message(hwnd, msg, wparam, lparam);
 
             if let Some(event) = opt_event {
-                window_state
-                    .handler
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .on_event(&mut window, Event::Keyboard(event));
+                window_state.trigger_event(&mut window, Event::Keyboard(event));
             }
 
             if msg != WM_SYSKEYDOWN {
@@ -377,11 +361,7 @@ unsafe fn wnd_proc_inner(
             };
 
             window_state
-                .handler
-                .borrow_mut()
-                .as_mut()
-                .unwrap()
-                .on_event(&mut window, Event::Window(WindowEvent::Resized(new_window_info)));
+                .trigger_event(&mut window, Event::Window(WindowEvent::Resized(new_window_info)));
 
             None
         }
@@ -503,6 +483,8 @@ pub(super) struct WindowState {
     cursor_icon: Cell<MouseCursor>,
     // Initialized late so the `Window` can hold a reference to this `WindowState`
     handler: RefCell<Option<Box<dyn WindowHandler>>>,
+    /// Events that came in while `handler` was busy.
+    deferred_events: RefCell<VecDeque<Event>>,
     _drop_target: RefCell<Option<Rc<DropTarget>>>,
     scale_policy: WindowScalePolicy,
     dw_style: u32,
@@ -531,8 +513,36 @@ impl WindowState {
         self.keyboard_state.borrow()
     }
 
-    pub(super) fn handler_mut(&self) -> RefMut<Option<Box<dyn WindowHandler>>> {
-        self.handler.borrow_mut()
+    /// Hands the event to the handler.
+    ///
+    /// Local patch: a host may handle messages while the handler is busy, for example when it is
+    /// told about a moved knob. Upstream panics then, which takes the host down. The event is
+    /// kept instead, until the handler is done, and counts as captured.
+    pub(super) fn trigger_event(&self, window: &mut crate::Window, event: Event) -> EventStatus {
+        let Ok(mut handler) = self.handler.try_borrow_mut() else {
+            self.deferred_events.borrow_mut().push_back(event);
+            return EventStatus::Captured;
+        };
+        let handler = handler.as_mut().unwrap();
+        let status = handler.on_event(window, event);
+        self.send_deferred_events(handler.as_mut(), window);
+        status
+    }
+
+    /// Runs a frame, or leaves it out while the handler is busy.
+    fn trigger_frame(&self, window: &mut crate::Window) {
+        let Ok(mut handler) = self.handler.try_borrow_mut() else { return };
+        let handler = handler.as_mut().unwrap();
+        handler.on_frame(window);
+        self.send_deferred_events(handler.as_mut(), window);
+    }
+
+    fn send_deferred_events(&self, handler: &mut dyn WindowHandler, window: &mut crate::Window) {
+        loop {
+            let event = self.deferred_events.borrow_mut().pop_front();
+            let Some(event) = event else { break };
+            handler.on_event(window, event);
+        }
     }
 
     /// Handle a deferred task as described in [`Self::deferred_tasks`].
@@ -710,6 +720,7 @@ impl Window<'_> {
                 // The Window refers to this `WindowState`, so this `handler` needs to be
                 // initialized later
                 handler: RefCell::new(None),
+                deferred_events: RefCell::default(),
                 _drop_target: RefCell::new(None),
                 scale_policy: options.scale,
                 dw_style: flags,
