@@ -52,14 +52,6 @@ fn can_save(dir: &Path) -> bool {
     ok
 }
 
-/// Windows can't make a file whose name up to the first dot is CON, PRN, AUX, NUL, COM1–COM9
-/// or LPT1–LPT9, whatever follows.
-pub fn windows_reserved(stem: &str) -> bool {
-    let first = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let numbered = first.len() == 4 && (first.starts_with("COM") || first.starts_with("LPT")) && matches!(first.as_bytes()[3], b'1'..=b'9');
-    numbered || matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-}
-
 /// Written beside the target first, so a failed save leaves the old file whole.
 pub fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -108,16 +100,6 @@ mod tests {
         assert_eq!(linux_from(false, None, None, Some(home.clone()), "X"), [data.join("X")]);
         assert!(linux_from(false, None, None, None, "X").is_empty());
         fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn names_windows_keeps_for_itself() {
-        for name in ["CON", "con", "Nul", "aux.old", "PRN .x", "COM1", "lpt9"] {
-            assert!(windows_reserved(name), "{name}");
-        }
-        for name in ["Console", "COM", "COM10", "Null", "_CON", "Rain", ""] {
-            assert!(!windows_reserved(name), "{name}");
-        }
     }
 
     #[test]
